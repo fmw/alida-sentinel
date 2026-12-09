@@ -151,9 +151,11 @@
             (is (= 0 @llm-calls))
             (is (= 1 (count @posts)))
             (is (str/includes? (first @posts) "*Vulnerability baseline*: 1 known vulnerability across 2 subjects"))
-            (is (= #{"osv:PyPI" "kev" "epss" "kubernetes"}
-                   (set (map :feed (query ds "SELECT feed FROM alida_sentinel_feed_snapshots WHERE run_id = ?::uuid"
-                                          (:run_id result))))))))
+            (let [snapshots (query ds "SELECT feed, source, final_url FROM alida_sentinel_feed_snapshots
+                                       WHERE run_id = ?::uuid"
+                                   (:run_id result))]
+              (is (= #{"osv:PyPI" "kev" "epss" "kubernetes"} (set (map :feed snapshots))))
+              (is (every? #(= (:source %) (:final_url %)) snapshots)))))
 
         (testing "new findings are judged; now goes out at once, the rest waits for the digest"
           (reset! posts [])
@@ -254,6 +256,22 @@
             (is (= 0 @llm-calls))
             (is (= {:sent 1 :failed 0} (get-in result [:delivery :now])))
             (is (str/includes? (last @posts) "CVE-2099-0001"))))))))
+
+(deftest ^:integration a-feed-failure-stops-the-run-before-the-scanner
+  (with-temp-database
+    (fn [db-cfg ds]
+      (let [{:keys [feeds-dir cfg args]} (fixture db-cfg)
+            scanner-runs (atom 0)
+            sys (assoc (system (cfg nil) ds (atom []) (atom 0) "2026-12-09T07:00:00Z")
+                       :sentinel/run-process (fn [_]
+                                               (swap! scanner-runs inc)
+                                               {:exit 0 :out "" :err ""}))]
+        (write-feeds! feeds-dir [old-record])
+        (io/delete-file (io/file feeds-dir "epss.csv"))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Could not fetch feed epss"
+                              (run/scan! sys args)))
+        (is (= 0 @scanner-runs))
+        (is (= "error" (:lifecycle_status (first (query ds "SELECT lifecycle_status FROM alida_runs")))))))))
 
 (deftest ^:integration a-stale-feed-is-reported-then-fails-the-run
   (with-temp-database

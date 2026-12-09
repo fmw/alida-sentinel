@@ -58,12 +58,15 @@
                                            (feeds/osv-url (feed-url cfg :osv_base_url) ecosystem)
                                            (feeds/osv-zip-file cache-dir ecosystem)))))))
 
-(defn- fetch-parsed!
-  "Fetch one feed, parse it and record its snapshot with the feed's version."
-  [sys cfg ds run-id feed url-key file-name parse]
-  (let [snapshot (require-fresh! sys cfg (feeds/fetch! sys feed (feed-url cfg url-key)
-                                                       (io/file (get-in cfg [:feeds :cache_dir]) file-name)))
-        {:keys [version entries]} (parse (:path snapshot))]
+(defn- fetch-feed!
+  [sys cfg feed url-key file-name]
+  (require-fresh! sys cfg (feeds/fetch! sys feed (feed-url cfg url-key)
+                                        (io/file (get-in cfg [:feeds :cache_dir]) file-name))))
+
+(defn- record-parsed!
+  "Parse a fetched feed and record its snapshot with the feed's version."
+  [ds run-id snapshot parse]
+  (let [{:keys [version entries]} (parse (:path snapshot))]
     (store/save-snapshot! ds run-id (assoc snapshot :version version))
     entries))
 
@@ -86,17 +89,20 @@
       (:scan first-try))))
 
 (defn- collect-findings!
+  "Every feed is fetched before osv-scanner runs, so a broken feed fails the
+   run before the scan rather than after it. EPSS is parsed only after the
+   scan, which names the CVEs to keep from it."
   [sys cfg ds run-id sboms]
   (fetch-osv! sys cfg ds run-id (sbom/ecosystems sboms))
-  (let [kev (fetch-parsed! sys cfg ds run-id "kev" :kev_url "kev.json"
-                           #(feeds/parse-kev (slurp %)))
-        kubernetes (fetch-parsed! sys cfg ds run-id "kubernetes" :kubernetes_url "kubernetes.json"
-                                  #(feeds/parse-kubernetes (slurp %)))
+  (let [kev-snapshot (fetch-feed! sys cfg "kev" :kev_url "kev.json")
+        kubernetes-snapshot (fetch-feed! sys cfg "kubernetes" :kubernetes_url "kubernetes.json")
+        epss-snapshot (fetch-feed! sys cfg "epss" :epss_url "epss.csv.gz")
+        kev (record-parsed! ds run-id kev-snapshot #(feeds/parse-kev (slurp %)))
+        kubernetes (record-parsed! ds run-id kubernetes-snapshot #(feeds/parse-kubernetes (slurp %)))
         scan (scan-sboms! sys cfg ds run-id sboms)
         subject-by-path (into {} (map (juxt :path identity)) sboms)
         found (findings/from-scan scan subject-by-path)
-        epss (fetch-parsed! sys cfg ds run-id "epss" :epss_url "epss.csv.gz"
-                            #(feeds/parse-epss % (findings/cves found)))]
+        epss (record-parsed! ds run-id epss-snapshot #(feeds/parse-epss % (findings/cves found)))]
     (mapv #(findings/enrich % {:kev kev :epss epss :kubernetes kubernetes}) found)))
 
 (defn- verification-cfg

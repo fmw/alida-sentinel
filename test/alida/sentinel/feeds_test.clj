@@ -5,7 +5,9 @@
             [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]])
-  (:import [java.util.zip GZIPOutputStream]))
+  (:import [com.sun.net.httpserver HttpExchange HttpHandler HttpServer]
+           [java.net InetSocketAddress]
+           [java.util.zip GZIPOutputStream]))
 
 (deftest osv-url-encodes-the-ecosystem
   (is (= "https://osv.example/PyPI/all.zip" (feeds/osv-url "https://osv.example/" "PyPI")))
@@ -57,6 +59,46 @@
                           (feeds/fetch! (stub-sys (atom [{:status 404 :headers {}}]) (atom []))
                                         "kev" "https://feed.example/kev.json"
                                         (io/file (support/temp-dir) "kev.json"))))))
+
+(defn- serve!
+  "A local HTTP server answering each path with (handler exchange) => [status headers body]."
+  ^HttpServer [handler]
+  (doto (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)
+    (.createContext "/" (reify HttpHandler
+                          (handle [_ exchange]
+                            (let [[status headers ^String body] (handler exchange)
+                                  bytes (.getBytes (or body "") "UTF-8")]
+                              (doseq [[k v] headers]
+                                (.add (.getResponseHeaders exchange) k v))
+                              (.sendResponseHeaders exchange status (if (seq bytes) (count bytes) -1))
+                              (with-open [out (.getResponseBody exchange)]
+                                (.write out bytes))))))
+    (.start)))
+
+(deftest fetch-follows-a-relative-redirect
+  (let [server (serve! (fn [^HttpExchange exchange]
+                         (case (.getPath (.getRequestURI exchange))
+                           "/feeds/epss-current.csv" [302 {"Location" "epss-2026-12-09.csv"} nil]
+                           "/feeds/epss-2026-12-09.csv"
+                           (if (= "\"d1\"" (.getFirst (.getRequestHeaders exchange) "If-None-Match"))
+                             [304 {} nil]
+                             [200 {"ETag" "\"d1\""} "scores"])
+                           [404 {} nil])))
+        base (str "http://127.0.0.1:" (.getPort (.getAddress server)) "/feeds/")
+        file (io/file (support/temp-dir) "epss.csv")]
+    (try
+      (let [first-snapshot (feeds/fetch! {} "epss" (str base "epss-current.csv") file)
+            second-snapshot (feeds/fetch! {} "epss" (str base "epss-current.csv") file)]
+        (is (= (digest/sha-256 "scores") (:sha256 first-snapshot)))
+        (is (= "scores" (slurp file)))
+        (testing "the snapshot keeps the configured URL and records where the redirect led"
+          (is (= (str base "epss-current.csv") (:source first-snapshot)))
+          (is (= (str base "epss-2026-12-09.csv") (:final_url first-snapshot))))
+        (testing "the conditional request survives the redirect"
+          (is (:not_modified second-snapshot))
+          (is (= (str base "epss-2026-12-09.csv") (:final_url second-snapshot)))))
+      (finally
+        (.stop server 0)))))
 
 (deftest fetch-reads-file-urls
   (let [source (io/file (support/temp-dir) "feed.json")

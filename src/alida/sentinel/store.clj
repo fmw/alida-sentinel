@@ -15,19 +15,19 @@
          :scale findings/scale))
 
 (defn save-snapshot!
-  [connectable run-id {:keys [feed source sha256 version not_modified stale error fetched_at]}]
+  [connectable run-id {:keys [feed source final_url sha256 version not_modified stale error fetched_at]}]
   (jdbc/execute-one!
    connectable
    ["INSERT INTO alida_sentinel_feed_snapshots
-       (run_id, feed, source, sha256, version, not_modified, stale, error, fetched_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz)
+       (run_id, feed, source, final_url, sha256, version, not_modified, stale, error, fetched_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz)
      ON CONFLICT (run_id, feed) DO UPDATE
-     SET source = EXCLUDED.source, sha256 = EXCLUDED.sha256, version = EXCLUDED.version,
-         not_modified = EXCLUDED.not_modified, stale = EXCLUDED.stale, error = EXCLUDED.error,
-         fetched_at = EXCLUDED.fetched_at
+     SET source = EXCLUDED.source, final_url = EXCLUDED.final_url, sha256 = EXCLUDED.sha256,
+         version = EXCLUDED.version, not_modified = EXCLUDED.not_modified, stale = EXCLUDED.stale,
+         error = EXCLUDED.error, fetched_at = EXCLUDED.fetched_at
      RETURNING *"
-    (db/uuid-value run-id) feed source sha256 version (boolean not_modified) (boolean stale) error
-    fetched_at]
+    (db/uuid-value run-id) feed source final_url sha256 version (boolean not_modified) (boolean stale)
+    error fetched_at]
    db/jdbc-opts))
 
 (defn snapshots

@@ -82,7 +82,10 @@
                               :headers headers
                               :as :stream
                               :throw-exceptions false
-                              :connect-timeout 30000
+                              ;; EPSS's current-scores URL answers a 302 with a relative Location.
+                              ;; :normal follows redirects, but never from https to http.
+                              :http-client {:redirect-policy :normal
+                                            :connect-timeout 30000}
                               :timeout default-request-timeout-ms})
         status (:status response)]
     (if (or (<= 200 status 299) (= 304 status))
@@ -107,14 +110,16 @@
                     :operation "feed-fetch" :error-context {:url url}}
                    #(http-get! sys url (cond-> {}
                                          (:etag cached) (assoc "If-None-Match" (:etag cached))
-                                         (:last_modified cached) (assoc "If-Modified-Since" (:last_modified cached)))))]
+                                         (:last_modified cached) (assoc "If-Modified-Since" (:last_modified cached)))))
+        final-url (or (:uri response) url)]
     (if (and (= 304 (:status response)) cached)
       (do
         (some-> ^InputStream (:body response) .close)
-        (assoc cached :not_modified true))
+        (assoc cached :not_modified true :final_url final-url))
       {:sha256 (write-atomically! (:body response) file)
        :etag (header response "etag")
        :last_modified (header response "last-modified")
+       :final_url final-url
        :not_modified false})))
 
 (defn- fetch-file!
@@ -122,12 +127,13 @@
   [url ^File file]
   (with-open [in (io/input-stream (io/file (URI. url)))]
     (let [sha256 (write-atomically! in file)]
-      {:sha256 sha256 :not_modified (= sha256 (:sha256 (read-meta file)))})))
+      {:sha256 sha256 :final_url url :not_modified (= sha256 (:sha256 (read-meta file)))})))
 
 (defn fetch!
-  "Fetch `url` into `file` and return the snapshot. When the fetch fails and an
-   earlier copy is cached, the snapshot is that copy, marked stale with the
-   time it was last fetched; the caller decides whether it is too old."
+  "Fetch `url` into `file` and return the snapshot, whose :final_url is where
+   redirects led. When the fetch fails and an earlier copy is cached, the
+   snapshot is that copy, marked stale with the time it was last fetched; the
+   caller decides whether it is too old."
   [sys feed url ^File file]
   (let [snapshot (try
                    (let [fetched (assoc (if (str/starts-with? url "file:")
@@ -145,7 +151,7 @@
                                        {:type :alida.sentinel/feed-unavailable :feed feed :url url}
                                        e)))))]
     (-> snapshot
-        (select-keys [:sha256 :not_modified :stale :error :fetched_at])
+        (select-keys [:sha256 :final_url :not_modified :stale :error :fetched_at])
         (assoc :feed feed :source url :path (.getPath file)))))
 
 ;; Parsers. Each returns {:version ... :entries {CVE value}} so the snapshot can

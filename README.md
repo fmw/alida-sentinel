@@ -133,13 +133,13 @@ The example uses `gpt-5.6-terra`, the balanced member of the GPT-5.6 family; `gp
 | `digest.time` | `09:00` | `HH:MM`, 24-hour. |
 | `digest.timezone` | `UTC` | An IANA zone such as `Europe/Paris`. |
 
-A feed URL may also be a `file:` URL, for a mirror on local disk. When a fetch fails and an earlier copy is cached, the scan uses that copy, marks the snapshot stale and lists the feed with the copy's age under `stale_feeds` in the run summary. A copy older than `feeds.max_stale_hours`, or no cached copy at all, fails the scan, so a feed that broke for good stops the scans instead of leaving them running blind.
+A feed URL may also be a `file:` URL, for a mirror on local disk. HTTP redirects are followed, except from https to http. Every feed is fetched before osv-scanner runs, so a feed that cannot be used fails the scan before any scanning. When a fetch fails and an earlier copy is cached, the scan uses that copy, marks the snapshot stale and lists the feed with the copy's age under `stale_feeds` in the run summary. A copy older than `feeds.max_stale_hours`, or no cached copy at all, fails the scan, so a feed that broke for good stops the scans instead of leaving them running blind.
 
 ## What is recorded
 
 Alongside Alida Core's ledger tables, each scan writes:
 
-- `alida_sentinel_feed_snapshots`: per feed, its source, SHA-256, version (KEV catalog version, EPSS score date, Kubernetes feed update time), when the copy used was fetched, and whether it was unchanged or stale.
+- `alida_sentinel_feed_snapshots`: per feed, its source, the URL it was finally fetched from after redirects, SHA-256, version (KEV catalog version, EPSS score date, Kubernetes feed update time), when the copy used was fetched, and whether it was unchanged or stale.
 - `alida_sentinel_findings`: every finding of the scan, whether it is new, its CVSS, KEV and EPSS data, the LLM verdict and reasoning, the resulting level, and the verification input hash and attestor of its attestation.
 - `alida_sentinel_alerts`: the alert queue, with delivery status and attempts.
 - `alida_sentinel_digests`: the digest slots claimed per scope.
