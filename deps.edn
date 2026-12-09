@@ -1,0 +1,21 @@
+{:paths ["src" "resources"]
+
+ :deps {org.clojure/clojure {:mvn/version "1.12.8"}
+        io.github.fmw/alida-core {:git/url "https://github.com/fmw/alida-core.git"
+                                  :git/sha "d953640803bb1ed3488824531d615a7815c0c383"}
+        org.clojure/tools.cli {:mvn/version "1.1.230"}
+        org.slf4j/slf4j-simple {:mvn/version "2.0.20"}}
+
+ :aliases
+ {:test {:extra-paths ["test"]
+         :extra-deps {lambdaisland/kaocha {:mvn/version "1.91.1392"}}
+         :main-opts ["-m" "kaocha.runner"]}
+
+  :run {:main-opts ["-m" "alida.sentinel.main"]}
+
+  :dev {:extra-paths ["dev" "test"]
+        :extra-deps {nrepl/nrepl {:mvn/version "1.8.0"}
+                     cider/cider-nrepl {:mvn/version "0.64.1"}}}
+
+  :nrepl {:main-opts ["-m" "nrepl.cmdline"
+                      "--middleware" "[cider.nrepl/cider-middleware]"]}}}

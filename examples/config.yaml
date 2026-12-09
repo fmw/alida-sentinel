@@ -1,0 +1,21 @@
+# ${VAR} references are resolved from the environment when the file is loaded.
+database:
+  jdbc_url: ${SENTINEL_DATABASE_URL}
+  user: ${SENTINEL_DATABASE_USER}
+  password: ${SENTINEL_DATABASE_PASSWORD}
+
+verification:
+  provider: openai
+  model: gpt-4.1-mini
+  api_key: ${OPENAI_API_KEY}
+  prompt_policy_version: "1"
+
+notifications:
+  slack_webhook_url: ${SENTINEL_SLACK_WEBHOOK_URL}
+
+feeds:
+  cache_dir: /var/cache/alida-sentinel
+
+digest:
+  time: "09:00"
+  timezone: UTC

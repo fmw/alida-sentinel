@@ -1,0 +1,16 @@
+{:tasks
+ {test {:doc "Run the unit test suite with Kaocha"
+        :task (shell "clojure -M:test unit")}
+
+  integration {:doc "Run integration tests against the PostgreSQL server in ALIDA_TEST_DATABASE_URL; needs osv-scanner on PATH"
+               :task (shell "clojure -M:test integration")}
+
+  lint {:doc "Run clj-kondo over source and test namespaces"
+        :task (shell "clj-kondo --lint src test")}
+
+  demo {:doc "Run the CLI end to end on the example SBOM with fake feed items, a stub LLM and a local Slack sink; needs SENTINEL_DATABASE_URL and osv-scanner"
+        :task (shell "bb dev/demo.clj")}
+
+  repl {:doc "Start a CIDER/nREPL development REPL"
+        :override-builtin true
+        :task (shell "clojure -M:dev:nrepl")}}}
