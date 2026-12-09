@@ -42,12 +42,16 @@
 (deftest fetch-falls-back-to-a-stale-cache
   (let [file (io/file (support/temp-dir) "kev.json")
         requests (atom [])]
-    (feeds/fetch! (stub-sys (atom [{:status 200 :headers {} :body "cached"}]) requests)
+    (feeds/fetch! (assoc (stub-sys (atom [{:status 200 :headers {} :body "cached"}]) requests)
+                         :sentinel/now (constantly (java.time.Instant/parse "2026-12-09T00:00:00Z")))
                   "kev" "https://feed.example/kev.json" file)
-    (let [snapshot (feeds/fetch! (stub-sys (atom (repeat 4 {:status 503 :headers {}})) requests)
+    (let [snapshot (feeds/fetch! (assoc (stub-sys (atom (repeat 4 {:status 503 :headers {}})) requests)
+                                        :sentinel/now (constantly (java.time.Instant/parse "2026-12-11T00:00:00Z")))
                                  "kev" "https://feed.example/kev.json" file)]
       (is (:stale snapshot))
-      (is (= (digest/sha-256 "cached") (:sha256 snapshot)))))
+      (is (= (digest/sha-256 "cached") (:sha256 snapshot)))
+      (testing "the snapshot keeps the time of the last successful fetch"
+        (is (= "2026-12-09T00:00:00Z" (:fetched_at snapshot))))))
   (testing "without a cached copy the failure stops the run"
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Could not fetch feed kev"
                           (feeds/fetch! (stub-sys (atom [{:status 404 :headers {}}]) (atom []))

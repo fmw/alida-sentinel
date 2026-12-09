@@ -3,6 +3,7 @@
    fetch returns a snapshot, the feed's source, SHA-256 and version, which the
    run records so that a verdict can be traced to the data behind it."
   (:require [alida.core.retry :as retry]
+            [alida.sentinel.clock :as clock]
             [clojure.data.json :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -13,6 +14,7 @@
            [java.net URLEncoder URI]
            [java.nio.file Files StandardCopyOption]
            [java.security DigestInputStream MessageDigest]
+           [java.time Instant]
            [java.util.zip GZIPInputStream]))
 
 (def default-urls
@@ -47,7 +49,8 @@
   [file]
   (let [f (meta-file file)]
     (when (and (.isFile f) (.isFile ^File file))
-      (try (edn/read-string (slurp f)) (catch Exception _ nil)))))
+      (some-> (try (edn/read-string (slurp f)) (catch Exception _ nil))
+              (update :fetched_at #(or % (str (Instant/ofEpochMilli (.lastModified f)))))))))
 
 (defn- hex
   [^bytes bs]
@@ -109,12 +112,10 @@
       (do
         (some-> ^InputStream (:body response) .close)
         (assoc cached :not_modified true))
-      (let [sha256 (write-atomically! (:body response) file)
-            fetched {:sha256 sha256
-                     :etag (header response "etag")
-                     :last_modified (header response "last-modified")}]
-        (spit (meta-file file) (pr-str fetched))
-        (assoc fetched :not_modified false)))))
+      {:sha256 (write-atomically! (:body response) file)
+       :etag (header response "etag")
+       :last_modified (header response "last-modified")
+       :not_modified false})))
 
 (defn- fetch-file!
   "A file: URL, for a mirrored feed on local disk."
@@ -125,13 +126,16 @@
 
 (defn fetch!
   "Fetch `url` into `file` and return the snapshot. When the fetch fails and an
-   earlier copy is cached, the run goes on with that copy, marked stale; the
-   feeds change slowly and a missed alert costs more than a day-old database."
+   earlier copy is cached, the snapshot is that copy, marked stale with the
+   time it was last fetched; the caller decides whether it is too old."
   [sys feed url ^File file]
   (let [snapshot (try
-                   (if (str/starts-with? url "file:")
-                     (fetch-file! url file)
-                     (fetch-http! sys url file))
+                   (let [fetched (assoc (if (str/starts-with? url "file:")
+                                          (fetch-file! url file)
+                                          (fetch-http! sys url file))
+                                        :fetched_at (str (clock/now sys)))]
+                     (spit (meta-file file) (pr-str (dissoc fetched :not_modified)))
+                     fetched)
                    (catch Exception e
                      (if-let [cached (read-meta file)]
                        (do
@@ -140,10 +144,8 @@
                        (throw (ex-info (str "Could not fetch feed " feed ": " (ex-message e))
                                        {:type :alida.sentinel/feed-unavailable :feed feed :url url}
                                        e)))))]
-    (when (str/starts-with? url "file:")
-      (spit (meta-file file) (pr-str (select-keys snapshot [:sha256]))))
     (-> snapshot
-        (select-keys [:sha256 :not_modified :stale :error])
+        (select-keys [:sha256 :not_modified :stale :error :fetched_at])
         (assoc :feed feed :source url :path (.getPath file)))))
 
 ;; Parsers. Each returns {:version ... :entries {CVE value}} so the snapshot can

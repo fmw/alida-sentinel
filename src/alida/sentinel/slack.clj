@@ -6,6 +6,11 @@
 
 (def osv-url "https://osv.dev/vulnerability/")
 
+;; Slack truncates message text past 40,000 characters, webhooks included; the
+;; headroom covers the part header added after packing.
+(def max-post-chars 35000)
+(def max-subjects 10)
+
 (defn entry
   "What an alert needs to render later, stored with it so the digest does not
    depend on the run's other rows."
@@ -48,23 +53,35 @@
               (:score epss) (conj (format "EPSS %.3f" (double (:score epss))))
               (= "not-judged" judgement) (conj "not judged"))))
 
+(defn- truncate
+  [s n]
+  (let [s (str s)]
+    (if (< n (count s)) (str (subs s 0 n) "…") s)))
+
 (defn- subjects-line
+  "New subjects first, at most `max-subjects`, so one entry stays bounded."
   [package subjects]
-  (str/join ", "
-            (map (fn [{:keys [subject subject_version version new]}]
-                   (str (escape subject) (when subject_version (str " " (escape subject_version)))
-                        " (" (escape package) " " (escape version) ")" (when new " *new*")))
-                 subjects)))
+  (let [ordered (sort-by (complement :new) subjects)
+        shown (take max-subjects ordered)
+        hidden (- (count subjects) (count shown))]
+    (str (str/join ", "
+                   (map (fn [{:keys [subject subject_version version new]}]
+                          (str (escape (truncate subject 200))
+                               (when subject_version (str " " (escape (truncate subject_version 100))))
+                               " (" (escape package) " " (escape version) ")" (when new " *new*")))
+                        shown))
+         (when (pos? hidden) (str " and " hidden " more")))))
 
 (defn- finding-lines
   [{:keys [id ecosystem package summary reasoning judgement judgement_error kubernetes_url subjects]
     :as e}]
   (cond-> [(str "<" osv-url id "|" (escape id) "> in " (escape package) " (" (escape ecosystem) ")"
-                (when summary (str ": " (escape summary))))
+                (when summary (str ": " (escape (truncate summary 300)))))
            (badges e)
            (str "Affects: " (subjects-line package subjects))]
-    (= "judged" judgement) (conj (str "Why: " (escape reasoning)))
-    (= "not-judged" judgement) (conj (str "Not judged, level from CVSS. " (escape judgement_error)))
+    (= "judged" judgement) (conj (str "Why: " (escape (truncate reasoning 1000))))
+    (= "not-judged" judgement) (conj (str "Not judged, level from CVSS. "
+                                          (escape (truncate judgement_error 500))))
     kubernetes_url (conj (str "Kubernetes advisory: " kubernetes_url))))
 
 (defn now-text
@@ -73,16 +90,43 @@
        (str/join "\n" (finding-lines e))))
 
 (defn digest-text
-  [label entries]
-  (let [by-level (group-by :level entries)
-        section (fn [level title]
-                  (when-let [es (seq (get by-level level))]
-                    (str "*" title "* (" (count es) ")\n"
-                         (str/join "\n\n" (map #(str/join "\n" (finding-lines %)) es)))))]
-    (str (prefix label) "*Vulnerability digest*: " (count entries) " new "
-         (if (= 1 (count entries)) "finding" "findings") "\n\n"
-         (str/join "\n\n" (keep identity [(section "this-week" "This week")
-                                          (section "digest" "Digest")])))))
+  "One digest message. `part` is {:part :parts :total} when the digest is
+   split over several messages."
+  ([label entries]
+   (digest-text label entries nil))
+  ([label entries {:keys [part parts total]}]
+   (let [this-week? #(= "this-week" (:level %))
+         section (fn [es title]
+                   (when (seq es)
+                     (str "*" title "* (" (count es) ")\n"
+                          (str/join "\n\n" (map #(str/join "\n" (finding-lines %)) es)))))
+         total (or total (count entries))]
+     (str (prefix label) "*Vulnerability digest*: " total " new "
+          (if (= 1 total) "finding" "findings")
+          (when (and parts (< 1 parts)) (str ", part " part " of " parts))
+          "\n\n"
+          (str/join "\n\n" (keep identity [(section (filter this-week? entries) "This week")
+                                           (section (remove this-week? entries) "Digest")]))))))
+
+(defn digest-chunks
+  "Split `items` into digest messages under `max-post-chars` each, this-week
+   entries first. `entry-fn` gets an item's entry. Returns [{:text :items}]."
+  [label items entry-fn]
+  (let [ordered (sort-by #(if (= "this-week" (:level (entry-fn %))) 0 1) items)
+        fits? (fn [chunk] (<= (count (digest-text label (map entry-fn chunk))) max-post-chars))
+        chunks (reduce (fn [chunks item]
+                         (let [current (peek chunks)]
+                           (if (and (seq current) (not (fits? (conj current item))))
+                             (conj chunks [item])
+                             (conj (pop chunks) (conj current item)))))
+                       [[]]
+                       ordered)
+        chunks (filterv seq chunks)]
+    (map-indexed (fn [i chunk]
+                   {:items chunk
+                    :text (digest-text label (map entry-fn chunk)
+                                       {:part (inc i) :parts (count chunks) :total (count items)})})
+                 chunks)))
 
 (defn baseline-entry
   [all-findings sboms]

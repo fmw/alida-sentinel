@@ -36,7 +36,7 @@ clojure -M:run migrate --config FILE
 
 `scan` runs one scan. Only one process works on a scope at a time; a second fails while the first runs. At the end of a scan the pending **now** alerts are posted, and the digest too when the daily digest time has passed and today's digest is not out yet. Scheduling `scan` regularly (hourly, say) is therefore enough. `digest` posts the pending digest entries at once, whatever the time. `migrate` only migrates the database.
 
-Exit codes: `0` success, `1` the run failed (the message is on stderr and the run is marked as an error in the ledger), `2` a usage error. On success the last line on stdout is a JSON summary of the run; the lines before it are JSON log events.
+Exit codes: `0` success, `1` failure, `2` a usage error. On a failure the message is on stderr. A scan that fails before its results are saved is marked as an error in the ledger. One whose results are saved but whose alerts could not be delivered stays complete: its alerts stay pending for the next run, which does not judge its findings again. On success the last line on stdout is a JSON summary of the run, including `stale_feeds` (see [Configuration](#configuration)); the lines before it are JSON log events.
 
 ### Levels and routing
 
@@ -45,6 +45,8 @@ Exit codes: `0` success, `1` the run failed (the message is on stderr and the ru
 | now | a Slack message at once |
 | this week | the next digest, in its own section |
 | digest | the next digest |
+
+A digest too long for one Slack message (Slack cuts text past 40,000 characters) is split over several, numbered "part 1 of 3" and so on. If one of them fails, it and the later parts stay pending and the digest is retried on the next run. An entry lists at most ten subjects, new ones first, then "and N more".
 
 - The level the CVSS score suggests (9.0 and up: now, 7.0 and up: this week, else digest) is an input, not a floor. The LLM may choose a lower level, but it must give a reason; a lower verdict without one keeps the CVSS level. The reason is stored in the attestation and shown in the alert.
 - A finding in CISA KEV never goes below this week, whatever the LLM says.
@@ -124,17 +126,18 @@ digest:
 | `feeds.kev_url` | CISA's KEV JSON | |
 | `feeds.epss_url` | `https://epss.empiricalsecurity.com/epss_scores-current.csv.gz` | Gzipped or plain CSV. |
 | `feeds.kubernetes_url` | the official Kubernetes CVE feed, JSON | |
+| `feeds.max_stale_hours` | `48` | How old a cached copy may be when its feed cannot be fetched. |
 | `osv_scanner.path` | `osv-scanner` | |
 | `digest.time` | `09:00` | `HH:MM`, 24-hour. |
 | `digest.timezone` | `UTC` | An IANA zone such as `Europe/Paris`. |
 
-A feed URL may also be a `file:` URL, for a mirror on local disk. When a fetch fails and an earlier copy is cached, the scan uses that copy and marks the snapshot stale; without a cached copy the scan fails.
+A feed URL may also be a `file:` URL, for a mirror on local disk. When a fetch fails and an earlier copy is cached, the scan uses that copy, marks the snapshot stale and lists the feed with the copy's age under `stale_feeds` in the run summary. A copy older than `feeds.max_stale_hours`, or no cached copy at all, fails the scan, so a feed that broke for good stops the scans instead of leaving them running blind.
 
 ## What is recorded
 
 Alongside Alida Core's ledger tables, each scan writes:
 
-- `sentinel_feed_snapshots`: per feed, its source, SHA-256, version (KEV catalog version, EPSS score date, Kubernetes feed update time), and whether it was unchanged or stale.
+- `sentinel_feed_snapshots`: per feed, its source, SHA-256, version (KEV catalog version, EPSS score date, Kubernetes feed update time), when the copy used was fetched, and whether it was unchanged or stale.
 - `sentinel_findings`: every finding of the scan, whether it is new, its CVSS, KEV and EPSS data, the LLM verdict and reasoning, the resulting level, and the verification input hash and attestor of its attestation.
 - `sentinel_alerts`: the alert queue, with delivery status and attempts.
 - `sentinel_digests`: the digest slots claimed per scope.

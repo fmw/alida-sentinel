@@ -5,6 +5,7 @@
             [alida.core.ledger :as ledger]
             [alida.core.llm.openai :as openai]
             [alida.sentinel.run :as run]
+            [alida.sentinel.slack :as slack]
             [alida.sentinel.store :as store]
             [alida.sentinel.test-support :as support]
             [clojure.data.json :as json]
@@ -102,34 +103,44 @@
   [ds sql & params]
   (jdbc/execute! ds (into [sql] params) db/jdbc-opts))
 
+(def llm-cfg
+  {:provider "openai" :model "gpt-test" :api_key "test-key"
+   :max_retries 1 :prompt_policy_version "1"})
+
+(defn- fixture
+  "Two subjects' SBOMs, a prompt file and a config whose feeds are local files.
+   `cfg` takes the verification section, nil for none."
+  [db-cfg]
+  (let [dir (support/temp-dir)
+        feeds-dir (io/file dir "feeds")
+        sbom-dir (io/file dir "sboms")
+        prompt (doto (io/file dir "context.md") (spit "The web image serves the public API."))]
+    (support/write-json! (io/file sbom-dir "web.cdx.json")
+                         (support/sbom "example/web" "1.0.0"
+                                       [["pkg:pypi/requests@2.19.0" "requests" "2.19.0"]
+                                        ["pkg:pypi/jinja2@2.10" "jinja2" "2.10"]]
+                                       [{:name "alida-sentinel:exposure" :value "internet-facing"}]))
+    (support/write-json! (io/file sbom-dir "worker.cdx.json")
+                         (support/sbom "example/worker" "3.1.0"
+                                       [["pkg:pypi/requests@2.18.0" "requests" "2.18.0"]]))
+    {:feeds-dir feeds-dir
+     :cfg (fn [verification]
+            (cond-> {:database db-cfg
+                     :notifications {:slack_webhook_url slack-url :label "test"}
+                     :feeds {:cache_dir (str (io/file dir "cache"))
+                             :osv_base_url (file-url (io/file feeds-dir "osv"))
+                             :kev_url (file-url (io/file feeds-dir "kev.json"))
+                             :epss_url (file-url (io/file feeds-dir "epss.csv"))
+                             :kubernetes_url (file-url (io/file feeds-dir "kubernetes.json"))}
+                     :osv_scanner {:path (or (System/getenv "OSV_SCANNER") "osv-scanner")}}
+              verification (assoc :verification verification)))
+     :args {:scope "test" :sbom-paths [(str sbom-dir)] :prompt-path (str prompt)}}))
+
 (deftest ^:integration scans-baseline-judge-alert-and-digest
   (with-temp-database
     (fn [db-cfg ds]
-      (let [dir (support/temp-dir)
-            feeds-dir (io/file dir "feeds")
-            sbom-dir (io/file dir "sboms")
-            prompt (doto (io/file dir "context.md") (spit "The web image serves the public API."))
-            _ (support/write-json! (io/file sbom-dir "web.cdx.json")
-                                   (support/sbom "example/web" "1.0.0"
-                                                 [["pkg:pypi/requests@2.19.0" "requests" "2.19.0"]
-                                                  ["pkg:pypi/jinja2@2.10" "jinja2" "2.10"]]
-                                                 [{:name "alida-sentinel:exposure" :value "internet-facing"}]))
-            _ (support/write-json! (io/file sbom-dir "worker.cdx.json")
-                                   (support/sbom "example/worker" "3.1.0"
-                                                 [["pkg:pypi/requests@2.18.0" "requests" "2.18.0"]]))
-            cfg (fn [verification]
-                  (cond-> {:database db-cfg
-                           :notifications {:slack_webhook_url slack-url :label "test"}
-                           :feeds {:cache_dir (str (io/file dir "cache"))
-                                   :osv_base_url (file-url (io/file feeds-dir "osv"))
-                                   :kev_url (file-url (io/file feeds-dir "kev.json"))
-                                   :epss_url (file-url (io/file feeds-dir "epss.csv"))
-                                   :kubernetes_url (file-url (io/file feeds-dir "kubernetes.json"))}
-                           :osv_scanner {:path (or (System/getenv "OSV_SCANNER") "osv-scanner")}}
-                    verification (assoc :verification verification)))
-            llm-on {:provider "openai" :model "gpt-test" :api_key "test-key"
-                    :max_retries 1 :prompt_policy_version "1"}
-            args {:scope "test" :sbom-paths [(str sbom-dir)] :prompt-path (str prompt)}
+      (let [{:keys [feeds-dir cfg args]} (fixture db-cfg)
+            llm-on llm-cfg
             posts (atom [])
             llm-calls (atom 0)]
 
@@ -216,3 +227,80 @@
         (is (= {:sent 0 :failed 0} (run/deliver-now! (sys 200 posts) ds "retry")))
         (is (= 2 (count @posts)))
         (is (= [2 "sent"] ((juxt :attempts :status) (first (query ds "SELECT * FROM sentinel_alerts")))))))))
+
+(deftest ^:integration a-delivery-failure-leaves-the-run-complete
+  (with-temp-database
+    (fn [db-cfg ds]
+      (let [{:keys [feeds-dir cfg args]} (fixture db-cfg)
+            posts (atom [])
+            llm-calls (atom 0)
+            sys #(system (cfg llm-cfg) ds posts llm-calls %)]
+        (write-feeds! feeds-dir [old-record])
+        (run/scan! (sys "2026-12-09T07:00:00Z") args)
+        (write-feeds! feeds-dir [old-record critical-record])
+        (let [error (try
+                      (with-redefs [slack/now-text (fn [& _] (throw (ex-info "render failed" {})))]
+                        (run/scan! (sys "2026-12-09T08:00:00Z") args))
+                      nil
+                      (catch clojure.lang.ExceptionInfo e e))
+              run-id (:run_id (ex-data error))]
+          (is (= :alida.sentinel/delivery-failed (:type (ex-data error))))
+          (is (= "complete" (:lifecycle_status (first (query ds "SELECT lifecycle_status FROM alida_runs WHERE id = ?::uuid" run-id)))))
+          (is (= ["pending"] (mapv :status (query ds "SELECT status FROM sentinel_alerts WHERE run_id = ?::uuid" run-id)))))
+        (testing "the next scan neither judges nor queues the finding again, and delivers the pending alert"
+          (reset! llm-calls 0)
+          (let [result (run/scan! (sys "2026-12-09T08:30:00Z") args)]
+            (is (= 0 (:new result)))
+            (is (= 0 @llm-calls))
+            (is (= {:sent 1 :failed 0} (get-in result [:delivery :now])))
+            (is (str/includes? (last @posts) "CVE-2099-0001"))))))))
+
+(deftest ^:integration a-stale-feed-is-reported-then-fails-the-run
+  (with-temp-database
+    (fn [db-cfg ds]
+      (let [{:keys [feeds-dir cfg args]} (fixture db-cfg)
+            sys #(system (assoc-in (cfg nil) [:feeds :max_stale_hours] 24) ds (atom []) (atom 0) %)]
+        (write-feeds! feeds-dir [old-record])
+        (run/scan! (sys "2026-12-09T07:00:00Z") args)
+        (io/delete-file (io/file feeds-dir "kev.json"))
+        (testing "within the limit the cached copy is used and the summary names it"
+          (let [result (run/scan! (sys "2026-12-09T19:00:00Z") args)]
+            (is (= [{:feed "kev" :fetched_at "2026-12-09T07:00:00Z" :age_hours 12}]
+                   (mapv #(select-keys % [:feed :fetched_at :age_hours]) (:stale_feeds result))))))
+        (testing "past the limit the run fails"
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Feed kev could not be fetched.*older than 24 hours"
+                                (run/scan! (sys "2026-12-10T08:00:00Z") args)))
+          (is (= "error" (:lifecycle_status (first (query ds "SELECT lifecycle_status FROM alida_runs ORDER BY started_at DESC LIMIT 1"))))))))))
+
+(deftest ^:integration a-digest-split-over-posts-resumes-where-a-post-failed
+  (with-temp-database
+    (fn [db-cfg ds]
+      (let [run-id (:id (ledger/create-run! ds run/spec {:scope "split"}))
+            statuses (atom [200 500])
+            posts (atom [])
+            sys {:alida/config {:database db-cfg :notifications {:slack_webhook_url slack-url}}
+                 :sentinel/ds ds
+                 :alida/http-request (fn [{:keys [body]}]
+                                       (swap! posts conj (:text (json/read-str body :key-fn keyword)))
+                                       (let [status (or (first @statuses) 200)]
+                                         (swap! statuses rest)
+                                         {:status status :body ""}))}
+            slot (Instant/parse "2026-12-09T09:00:00Z")
+            reasoning (apply str (repeat 900 "x"))]
+        (doseq [i (range 120)]
+          (store/enqueue-alert! ds {:scope "split" :run-id run-id :kind "finding" :delivery "digest"
+                                    :entry {:id (str "CVE-2099-" i) :package "requests" :ecosystem "PyPI"
+                                            :judgement "judged" :level "digest" :reasoning reasoning
+                                            :subjects [{:subject "example/web" :version "1" :new true}]}}))
+        (let [first-try (run/send-digest! sys ds "split" slot)
+              sent-first (count (query ds "SELECT id FROM sentinel_alerts WHERE status = 'sent'"))]
+          (is (not (:sent first-try)))
+          (is (< 0 sent-first 120))
+          (is (= sent-first (:delivered first-try)))
+          (is (nil? (store/last-digest-slot ds "split")))
+          (let [second-try (run/send-digest! sys ds "split" slot)]
+            (is (:sent second-try))
+            (is (= 120 (+ sent-first (:delivered second-try))))
+            (is (some? (store/last-digest-slot ds "split")))
+            (is (every? #(<= (count %) slack/max-post-chars) @posts))
+            (is (empty? (query ds "SELECT id FROM sentinel_alerts WHERE status = 'pending'")))))))))

@@ -9,7 +9,8 @@
    [:osv_base_url {:optional true} :string]
    [:kev_url {:optional true} :string]
    [:epss_url {:optional true} :string]
-   [:kubernetes_url {:optional true} :string]])
+   [:kubernetes_url {:optional true} :string]
+   [:max_stale_hours {:optional true} pos-int?]])
 
 (def Digest
   [:map {:closed true}
@@ -26,6 +27,7 @@
    [:digest {:optional true} Digest]])
 
 (def default-digest-time "09:00")
+(def default-max-stale-hours 48)
 (def default-digest-timezone "UTC")
 
 (defn digest-time

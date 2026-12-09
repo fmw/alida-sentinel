@@ -8,6 +8,7 @@
             [alida.core.ledger :as ledger]
             [alida.core.lock :as lock]
             [alida.core.notify.slack :as slack-notify]
+            [alida.sentinel.clock :as clock]
             [alida.sentinel.config :as config]
             [alida.sentinel.feeds :as feeds]
             [alida.sentinel.findings :as findings]
@@ -20,32 +21,48 @@
             [com.brunobonacci.mulog :as u]
             [next.jdbc :as jdbc])
   (:import [java.sql Timestamp]
-           [java.time Instant ZonedDateTime]))
+           [java.time Duration Instant ZonedDateTime]))
 
 (def spec store/ledger-spec)
-
-(defn- now
-  ^Instant [sys]
-  (if-let [now-fn (:sentinel/now sys)] (now-fn) (Instant/now)))
 
 (defn- feed-url
   [cfg k]
   (get-in cfg [:feeds k] (feeds/default-urls k)))
+
+(defn- stale-hours
+  [sys {:keys [fetched_at]}]
+  (/ (.toMinutes (Duration/between (Instant/parse fetched_at) (clock/now sys))) 60.0))
+
+(defn- require-fresh!
+  "A cached copy may stand in for a failed fetch up to `feeds.max_stale_hours`.
+   Past that the run fails, so a feed that broke for good stops the scans
+   rather than leaving them running blind."
+  [sys cfg snapshot]
+  (let [limit (get-in cfg [:feeds :max_stale_hours] config/default-max-stale-hours)]
+    (when (and (:stale snapshot) (< limit (stale-hours sys snapshot)))
+      (throw (ex-info (str "Feed " (:feed snapshot) " could not be fetched and its cached copy, from "
+                           (:fetched_at snapshot) ", is older than " limit " hours: " (:error snapshot))
+                      {:type :alida.sentinel/feed-too-stale
+                       :feed (:feed snapshot)
+                       :fetched_at (:fetched_at snapshot)})))
+    snapshot))
 
 (defn- fetch-osv!
   [sys cfg ds run-id ecosystems]
   (let [cache-dir (get-in cfg [:feeds :cache_dir])]
     (doseq [ecosystem ecosystems]
       (store/save-snapshot! ds run-id
-                            (feeds/fetch! sys (str "osv:" ecosystem)
-                                          (feeds/osv-url (feed-url cfg :osv_base_url) ecosystem)
-                                          (feeds/osv-zip-file cache-dir ecosystem))))))
+                            (require-fresh!
+                             sys cfg
+                             (feeds/fetch! sys (str "osv:" ecosystem)
+                                           (feeds/osv-url (feed-url cfg :osv_base_url) ecosystem)
+                                           (feeds/osv-zip-file cache-dir ecosystem)))))))
 
 (defn- fetch-parsed!
   "Fetch one feed, parse it and record its snapshot with the feed's version."
   [sys cfg ds run-id feed url-key file-name parse]
-  (let [snapshot (feeds/fetch! sys feed (feed-url cfg url-key)
-                               (io/file (get-in cfg [:feeds :cache_dir]) file-name))
+  (let [snapshot (require-fresh! sys cfg (feeds/fetch! sys feed (feed-url cfg url-key)
+                                                       (io/file (get-in cfg [:feeds :cache_dir]) file-name)))
         {:keys [version entries]} (parse (:path snapshot))]
     (store/save-snapshot! ds run-id (assoc snapshot :version version))
     entries))
@@ -164,25 +181,34 @@
     (or (nil? last-slot) (.isBefore (.toInstant ^Timestamp last-slot) slot))))
 
 (defn send-digest!
-  "Post the pending digest entries as one message and claim `slot`. An empty
-   digest claims the slot without posting; a failed post leaves both for the
-   next attempt."
+  "Post the pending digest entries, split over as many messages as Slack's
+   length limit needs, and claim `slot` once all are out. An empty digest
+   claims the slot without posting. A failed post stops there: its entries and
+   the later ones stay pending and the slot unclaimed, for the next attempt."
   [sys ds scope ^Instant slot]
   (let [pending (store/pending-alerts ds scope "digest")
-        entries (mapv :entry pending)]
-    (if (empty? entries)
+        chunks (slack/digest-chunks (label sys) pending :entry)]
+    (if (empty? pending)
       (do (store/record-digest! ds scope (Timestamp/from slot) 0 false)
-          {:entries 0 :sent false})
-      (let [result (slack-notify/post-text! sys (slack/digest-text (label sys) entries))]
-        (store/mark-alerts! ds (mapv :id pending) {:sent (:sent result)
-                                                   :error (or (:error result) (some-> (:reason result) name))})
-        (when (:sent result)
-          (store/record-digest! ds scope (Timestamp/from slot) (count entries) true))
-        {:entries (count entries) :sent (boolean (:sent result))}))))
+          {:entries 0 :posts 0 :sent false})
+      (let [posted (reduce (fn [posted {:keys [text items]}]
+                             (let [result (slack-notify/post-text! sys text)]
+                               (store/mark-alerts! ds (mapv :id items)
+                                                   {:sent (:sent result)
+                                                    :error (or (:error result) (some-> (:reason result) name))})
+                               (if (:sent result)
+                                 (+ posted (count items))
+                                 (reduced posted))))
+                           0
+                           chunks)
+            sent (= posted (count pending))]
+        (when sent
+          (store/record-digest! ds scope (Timestamp/from slot) posted true))
+        {:entries (count pending) :posts (count chunks) :delivered posted :sent sent}))))
 
 (defn- deliver!
   [sys cfg ds scope]
-  (let [slot (digest-slot cfg (now sys))]
+  (let [slot (digest-slot cfg (clock/now sys))]
     {:now (deliver-now! sys ds scope)
      :digest (when (digest-due? ds scope slot)
                (send-digest! sys ds scope slot))}))
@@ -204,9 +230,21 @@
   [cfg]
   (db/migrate! (:database cfg) store/migration-dir))
 
+(defn- stale-feeds
+  [sys ds run-id]
+  (->> (store/snapshots ds run-id)
+       (filter :stale)
+       (mapv (fn [{:keys [feed fetched_at error]}]
+               (let [fetched-at (str (.toInstant ^Timestamp fetched_at))]
+                 {:feed feed
+                  :fetched_at fetched-at
+                  :age_hours (Math/round ^double (stale-hours sys {:fetched_at fetched-at}))
+                  :error error})))))
+
 (defn- summary
-  [{:keys [baseline] found :findings}]
+  [{:keys [baseline] found :findings} stale]
   {:baseline baseline
+   :stale_feeds stale
    :findings (count found)
    :new (count (filter :new found))
    :judged (count (filter #(= "judged" (:judgement %)) found))
@@ -230,20 +268,30 @@
                    {:scope scope
                     :metadata {:sboms (mapv #(select-keys % [:path :sha256 :subject :subject_version]) sboms)
                                :prompt_sha256 (digest/sha-256 context)}})
-              run-id (:id run)]
+              run-id (:id run)
+              run-summary
+              (try
+                (ledger/update-run-status! ds spec run-id "running")
+                (let [found (collect-findings! sys cfg ds run-id sboms)
+                      result (judge-findings sys cfg ds run-id scope sboms policy found)
+                      run-summary (summary result (stale-feeds sys ds run-id))]
+                  (save-results! ds cfg policy run-id scope result run-summary)
+                  (u/log ::scan-complete :run-id (str run-id) :scope scope :summary run-summary)
+                  run-summary)
+                (catch Exception e
+                  (ledger/update-run-status! ds spec run-id "error" {:error_summary (ex-message e)})
+                  (throw e)))]
+          ;; Outside the try above: the run is committed complete, and marking it
+          ;; an error now would make the next scan judge and alert its findings again.
           (try
-            (ledger/update-run-status! ds spec run-id "running")
-            (let [found (collect-findings! sys cfg ds run-id sboms)
-                  result (judge-findings sys cfg ds run-id scope sboms policy found)
-                  run-summary (summary result)]
-              (save-results! ds cfg policy run-id scope result run-summary)
-              (u/log ::scan-complete :run-id (str run-id) :scope scope :summary run-summary)
-              (assoc run-summary
-                     :run_id (str run-id)
-                     :delivery (deliver! sys cfg ds scope)))
+            (assoc run-summary
+                   :run_id (str run-id)
+                   :delivery (deliver! sys cfg ds scope))
             (catch Exception e
-              (ledger/update-run-status! ds spec run-id "error" {:error_summary (ex-message e)})
-              (throw e))))))))
+              (throw (ex-info (str "Run " run-id " completed, but delivering its alerts failed: "
+                                   (ex-message e))
+                              {:type :alida.sentinel/delivery-failed :run_id (str run-id)}
+                              e)))))))))
 
 (defn digest!
   "Deliver pending immediate alerts and send the digest now, whatever the time."
@@ -252,4 +300,4 @@
     (with-scope!
       ds scope
       #(hash-map :now (deliver-now! sys ds scope)
-                 :digest (send-digest! sys ds scope (now sys))))))
+                 :digest (send-digest! sys ds scope (clock/now sys))))))

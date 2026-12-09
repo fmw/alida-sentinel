@@ -7,6 +7,7 @@ CREATE TABLE sentinel_feed_snapshots (
   not_modified boolean NOT NULL DEFAULT false,
   stale boolean NOT NULL DEFAULT false,
   error text,
+  fetched_at timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (run_id, feed)
 );

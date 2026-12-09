@@ -44,3 +44,42 @@
     (is (str/includes? text "2 known vulnerabilities across 1 subject, 1 in KEV"))
     (is (str/includes? text "now 1, this week 0, digest 1"))
     (is (str/includes? text "Most severe: CVE-2 in b (5.0) KEV, CVE-1 in a (9.8)"))))
+
+(defn- big-entry
+  [i level]
+  (assoc entry
+         :id (str "CVE-2026-" i)
+         :level level
+         :reasoning (apply str (repeat 40 "Reachable through the public API. "))
+         :subjects (mapv (fn [s] {:subject (str "example/service-" s) :subject_version "1.0.0"
+                                  :version "2.19.0" :new (even? s)})
+                         (range 6))))
+
+(deftest digest-chunks-stay-under-slacks-limit-and-carry-every-entry-once
+  (let [items (mapv (fn [i] {:id i :entry (big-entry i (if (zero? (mod i 3)) "this-week" "digest"))})
+                    (range 100))
+        chunks (slack/digest-chunks "test" items :entry)
+        texts (map :text chunks)]
+    (is (< 1 (count chunks)))
+    (is (every? #(<= (count %) slack/max-post-chars) texts))
+    (is (= (sort (map :id items)) (sort (map :id (mapcat :items chunks)))))
+    (testing "every entry's id appears in exactly one message"
+      (is (every? (fn [{:keys [entry]}]
+                    (= 1 (count (filter #(str/includes? % (str "|" (:id entry) ">")) texts))))
+                  items)))
+    (testing "this-week entries come first, and each part says which it is"
+      (is (every? #(= "this-week" (get-in % [:entry :level])) (:items (first chunks))))
+      (is (str/includes? (first texts) (str "100 new findings, part 1 of " (count chunks)))))))
+
+(deftest a-single-small-digest-is-one-unnumbered-message
+  (let [[chunk :as chunks] (slack/digest-chunks nil [{:entry entry}] :entry)]
+    (is (= 1 (count chunks)))
+    (is (str/starts-with? (:text chunk) "*Vulnerability digest*: 1 new finding\n"))))
+
+(deftest one-entry-stays-bounded
+  (let [subjects (mapv (fn [s] {:subject (str "example/s" s) :version "1" :new (= s 14)}) (range 15))
+        text (slack/now-text nil (assoc entry :subjects subjects
+                                        :reasoning (apply str (repeat 5000 "x"))))]
+    (is (str/includes? text "example/s14 (requests 1) *new*, example/s0"))
+    (is (str/includes? text " and 5 more"))
+    (is (< (count text) 2500))))
