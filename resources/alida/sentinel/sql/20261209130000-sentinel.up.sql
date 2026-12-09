@@ -1,4 +1,4 @@
-CREATE TABLE sentinel_feed_snapshots (
+CREATE TABLE alida_sentinel_feed_snapshots (
   run_id uuid NOT NULL REFERENCES alida_runs(id) ON DELETE CASCADE,
   feed text NOT NULL,
   source text NOT NULL,
@@ -13,7 +13,7 @@ CREATE TABLE sentinel_feed_snapshots (
 );
 --;;
 
-CREATE TABLE sentinel_findings (
+CREATE TABLE alida_sentinel_findings (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   run_id uuid NOT NULL REFERENCES alida_runs(id) ON DELETE CASCADE,
   scope text NOT NULL,
@@ -41,16 +41,16 @@ CREATE TABLE sentinel_findings (
 );
 --;;
 
-CREATE INDEX sentinel_findings_attestation_idx
-  ON sentinel_findings(verification_input_hash, attestation_attestor)
+CREATE INDEX alida_sentinel_findings_attestation_idx
+  ON alida_sentinel_findings(verification_input_hash, attestation_attestor)
   WHERE verification_input_hash IS NOT NULL;
 --;;
 
-CREATE TABLE sentinel_alerts (
+CREATE TABLE alida_sentinel_alerts (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   scope text NOT NULL,
   run_id uuid REFERENCES alida_runs(id) ON DELETE SET NULL,
-  finding_id uuid REFERENCES sentinel_findings(id) ON DELETE SET NULL,
+  finding_id uuid REFERENCES alida_sentinel_findings(id) ON DELETE SET NULL,
   kind text NOT NULL,
   delivery text NOT NULL,
   entry jsonb NOT NULL,
@@ -62,12 +62,12 @@ CREATE TABLE sentinel_alerts (
 );
 --;;
 
-CREATE INDEX sentinel_alerts_pending_idx
-  ON sentinel_alerts(scope, delivery, created_at)
+CREATE INDEX alida_sentinel_alerts_pending_idx
+  ON alida_sentinel_alerts(scope, delivery, created_at)
   WHERE status = 'pending';
 --;;
 
-CREATE TABLE sentinel_digests (
+CREATE TABLE alida_sentinel_digests (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   scope text NOT NULL,
   slot timestamptz NOT NULL,
@@ -77,5 +77,5 @@ CREATE TABLE sentinel_digests (
 );
 --;;
 
-CREATE INDEX sentinel_digests_scope_slot_idx
-  ON sentinel_digests(scope, slot DESC);
+CREATE INDEX alida_sentinel_digests_scope_slot_idx
+  ON alida_sentinel_digests(scope, slot DESC);

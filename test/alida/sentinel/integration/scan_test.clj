@@ -152,7 +152,7 @@
             (is (= 1 (count @posts)))
             (is (str/includes? (first @posts) "*Vulnerability baseline*: 1 known vulnerability across 2 subjects"))
             (is (= #{"osv:PyPI" "kev" "epss" "kubernetes"}
-                   (set (map :feed (query ds "SELECT feed FROM sentinel_feed_snapshots WHERE run_id = ?::uuid"
+                   (set (map :feed (query ds "SELECT feed FROM alida_sentinel_feed_snapshots WHERE run_id = ?::uuid"
                                           (:run_id result))))))))
 
         (testing "new findings are judged; now goes out at once, the rest waits for the digest"
@@ -161,7 +161,7 @@
           (let [result (run/scan! (system (cfg llm-on) ds posts llm-calls "2026-12-09T08:00:00Z") args)
                 rows (query ds "SELECT vulnerability_id, judgement, level, llm_verdict, kev, epss,
                                        verification_input_hash
-                                FROM sentinel_findings WHERE run_id = ?::uuid ORDER BY vulnerability_id"
+                                FROM alida_sentinel_findings WHERE run_id = ?::uuid ORDER BY vulnerability_id"
                             (:run_id result))]
             (is (= 2 @llm-calls))
             (is (= [["CVE-2099-0001" "judged" "now" "now" false 0.42]
@@ -183,7 +183,7 @@
                                         (:run_id result))))))
             (is (= [["digest" "pending"]]
                    (mapv (juxt :delivery :status)
-                         (query ds "SELECT delivery, status FROM sentinel_alerts WHERE status = 'pending'"))))))
+                         (query ds "SELECT delivery, status FROM alida_sentinel_alerts WHERE status = 'pending'"))))))
 
         (testing "with the LLM off a new finding still alerts, not judged, and the digest goes out after 09:00"
           (reset! posts [])
@@ -200,7 +200,7 @@
             (is (str/includes? (second @posts) "*Vulnerability digest*: 1 new finding"))
             (is (str/includes? (second @posts) "*This week* (1)"))
             (is (str/includes? (second @posts) "Why: Templates come only from the image."))
-            (is (empty? (query ds "SELECT id FROM sentinel_alerts WHERE status = 'pending'")))))
+            (is (empty? (query ds "SELECT id FROM alida_sentinel_alerts WHERE status = 'pending'")))))
 
         (testing "nothing new: no alerts, and the digest is not sent twice in one day"
           (reset! posts [])
@@ -226,7 +226,7 @@
         (is (= {:sent 1 :failed 0} (run/deliver-now! (sys 200 posts) ds "retry")))
         (is (= {:sent 0 :failed 0} (run/deliver-now! (sys 200 posts) ds "retry")))
         (is (= 2 (count @posts)))
-        (is (= [2 "sent"] ((juxt :attempts :status) (first (query ds "SELECT * FROM sentinel_alerts")))))))))
+        (is (= [2 "sent"] ((juxt :attempts :status) (first (query ds "SELECT * FROM alida_sentinel_alerts")))))))))
 
 (deftest ^:integration a-delivery-failure-leaves-the-run-complete
   (with-temp-database
@@ -246,7 +246,7 @@
               run-id (:run_id (ex-data error))]
           (is (= :alida.sentinel/delivery-failed (:type (ex-data error))))
           (is (= "complete" (:lifecycle_status (first (query ds "SELECT lifecycle_status FROM alida_runs WHERE id = ?::uuid" run-id)))))
-          (is (= ["pending"] (mapv :status (query ds "SELECT status FROM sentinel_alerts WHERE run_id = ?::uuid" run-id)))))
+          (is (= ["pending"] (mapv :status (query ds "SELECT status FROM alida_sentinel_alerts WHERE run_id = ?::uuid" run-id)))))
         (testing "the next scan neither judges nor queues the finding again, and delivers the pending alert"
           (reset! llm-calls 0)
           (let [result (run/scan! (sys "2026-12-09T08:30:00Z") args)]
@@ -293,7 +293,7 @@
                                             :judgement "judged" :level "digest" :reasoning reasoning
                                             :subjects [{:subject "example/web" :version "1" :new true}]}}))
         (let [first-try (run/send-digest! sys ds "split" slot)
-              sent-first (count (query ds "SELECT id FROM sentinel_alerts WHERE status = 'sent'"))]
+              sent-first (count (query ds "SELECT id FROM alida_sentinel_alerts WHERE status = 'sent'"))]
           (is (not (:sent first-try)))
           (is (< 0 sent-first 120))
           (is (= sent-first (:delivered first-try)))
@@ -303,4 +303,4 @@
             (is (= 120 (+ sent-first (:delivered second-try))))
             (is (some? (store/last-digest-slot ds "split")))
             (is (every? #(<= (count %) slack/max-post-chars) @posts))
-            (is (empty? (query ds "SELECT id FROM sentinel_alerts WHERE status = 'pending'")))))))))
+            (is (empty? (query ds "SELECT id FROM alida_sentinel_alerts WHERE status = 'pending'")))))))))

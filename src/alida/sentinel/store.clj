@@ -18,7 +18,7 @@
   [connectable run-id {:keys [feed source sha256 version not_modified stale error fetched_at]}]
   (jdbc/execute-one!
    connectable
-   ["INSERT INTO sentinel_feed_snapshots
+   ["INSERT INTO alida_sentinel_feed_snapshots
        (run_id, feed, source, sha256, version, not_modified, stale, error, fetched_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz)
      ON CONFLICT (run_id, feed) DO UPDATE
@@ -33,7 +33,7 @@
 (defn snapshots
   [connectable run-id]
   (jdbc/execute! connectable
-                 ["SELECT * FROM sentinel_feed_snapshots WHERE run_id = ? ORDER BY feed"
+                 ["SELECT * FROM alida_sentinel_feed_snapshots WHERE run_id = ? ORDER BY feed"
                   (db/uuid-value run-id)]
                  db/jdbc-opts))
 
@@ -66,7 +66,7 @@
              :locations (:locations row)
              :row row}))
         (jdbc/execute! connectable
-                       ["SELECT * FROM sentinel_findings WHERE run_id = ? ORDER BY vulnerability_id, ecosystem, package"
+                       ["SELECT * FROM alida_sentinel_findings WHERE run_id = ? ORDER BY vulnerability_id, ecosystem, package"
                         (db/uuid-value run-id)]
                        db/jdbc-opts)))
 
@@ -74,7 +74,7 @@
   [connectable run-id scope finding]
   (jdbc/execute-one!
    connectable
-   ["INSERT INTO sentinel_findings
+   ["INSERT INTO alida_sentinel_findings
        (run_id, scope, vulnerability_id, aliases, ecosystem, package, locations, is_new,
         max_cvss, cvss_level, kev, epss, epss_percentile, judgement, level, llm_verdict,
         reasoning, judgement_error, verification_input_hash, llm_result_source,
@@ -94,7 +94,7 @@
   [connectable {:keys [scope run-id finding-id kind delivery entry]}]
   (jdbc/execute-one!
    connectable
-   ["INSERT INTO sentinel_alerts (scope, run_id, finding_id, kind, delivery, entry)
+   ["INSERT INTO alida_sentinel_alerts (scope, run_id, finding_id, kind, delivery, entry)
      VALUES (?, ?, ?, ?, ?, ?) RETURNING *"
     scope (db/uuid-value run-id) (db/uuid-value finding-id) kind delivery (db/jsonb entry)]
    db/jdbc-opts))
@@ -103,7 +103,7 @@
   [connectable scope delivery]
   (mapv #(update % :entry db/jsonb-value)
         (jdbc/execute! connectable
-                       ["SELECT * FROM sentinel_alerts
+                       ["SELECT * FROM alida_sentinel_alerts
                          WHERE scope = ? AND delivery = ? AND status = 'pending'
                          ORDER BY created_at, id"
                         scope delivery]
@@ -117,7 +117,7 @@
       connectable
       (fn [conn]
         (jdbc/execute! conn
-                       ["UPDATE sentinel_alerts
+                       ["UPDATE alida_sentinel_alerts
                          SET attempts = attempts + 1,
                              status = CASE WHEN ? THEN 'sent' ELSE status END,
                              sent_at = CASE WHEN ? THEN now() ELSE sent_at END,
@@ -129,14 +129,14 @@
 (defn last-digest-slot
   [connectable scope]
   (:slot (jdbc/execute-one! connectable
-                            ["SELECT slot FROM sentinel_digests WHERE scope = ? ORDER BY slot DESC LIMIT 1"
+                            ["SELECT slot FROM alida_sentinel_digests WHERE scope = ? ORDER BY slot DESC LIMIT 1"
                              scope]
                             db/jdbc-opts)))
 
 (defn record-digest!
   [connectable scope slot entry-count sent]
   (jdbc/execute-one! connectable
-                     ["INSERT INTO sentinel_digests (scope, slot, entry_count, sent)
+                     ["INSERT INTO alida_sentinel_digests (scope, slot, entry_count, sent)
                        VALUES (?, ?, ?, ?) RETURNING *"
                       scope slot entry-count (boolean sent)]
                      db/jdbc-opts))

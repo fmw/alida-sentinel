@@ -100,7 +100,7 @@ database:
 
 verification:
   provider: openai
-  model: gpt-4.1-mini
+  model: gpt-5.6-terra
   api_key: ${OPENAI_API_KEY}
   prompt_policy_version: "1"
 
@@ -114,6 +114,8 @@ digest:
   time: "09:00"
   timezone: UTC
 ```
+
+The example uses `gpt-5.6-terra`, the balanced member of the GPT-5.6 family; `gpt-5.6-sol` suits when judgement quality matters most, `gpt-5.6-luna` when cost does.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -137,14 +139,14 @@ A feed URL may also be a `file:` URL, for a mirror on local disk. When a fetch f
 
 Alongside Alida Core's ledger tables, each scan writes:
 
-- `sentinel_feed_snapshots`: per feed, its source, SHA-256, version (KEV catalog version, EPSS score date, Kubernetes feed update time), when the copy used was fetched, and whether it was unchanged or stale.
-- `sentinel_findings`: every finding of the scan, whether it is new, its CVSS, KEV and EPSS data, the LLM verdict and reasoning, the resulting level, and the verification input hash and attestor of its attestation.
-- `sentinel_alerts`: the alert queue, with delivery status and attempts.
-- `sentinel_digests`: the digest slots claimed per scope.
+- `alida_sentinel_feed_snapshots`: per feed, its source, SHA-256, version (KEV catalog version, EPSS score date, Kubernetes feed update time), when the copy used was fetched, and whether it was unchanged or stale.
+- `alida_sentinel_findings`: every finding of the scan, whether it is new, its CVSS, KEV and EPSS data, the LLM verdict and reasoning, the resulting level, and the verification input hash and attestor of its attestation.
+- `alida_sentinel_alerts`: the alert queue, with delivery status and attempts.
+- `alida_sentinel_digests`: the digest slots claimed per scope.
 
 The run's metadata in `alida_runs` holds the SBOM hashes and subjects and the prompt file's hash. Its `verification_verdict` is the most urgent level among the scan's new findings.
 
-Verdicts are reused through Alida Core attestations: a finding that hashes the same as an earlier one, here or in a trusted database, reuses that verdict instead of calling the provider. One judgement is one finding, so the verdicts live in `sentinel_findings` rather than in core's one-per-run `alida_verifications`.
+Verdicts are reused through Alida Core attestations: a finding that hashes the same as an earlier one, here or in a trusted database, reuses that verdict instead of calling the provider. One judgement is one finding, so the verdicts live in `alida_sentinel_findings` rather than in core's one-per-run `alida_verifications`.
 
 ## Development
 
