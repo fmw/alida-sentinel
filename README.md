@@ -36,7 +36,7 @@ clojure -M:run migrate --config FILE
 
 `scan` runs one scan. Only one process works on a scope at a time; a second fails while the first runs. At the end of a scan the pending **now** alerts are posted, and the digest too when the daily digest time has passed and today's digest is not out yet. Scheduling `scan` regularly (hourly, say) is therefore enough. `digest` posts the pending digest entries at once, whatever the time. `migrate` only migrates the database.
 
-Exit codes: `0` success, `1` failure, `2` a usage error. On a failure the message is on stderr. A scan that fails before its results are saved is marked as an error in the ledger. One whose results are saved but whose alerts could not be delivered stays complete: its alerts stay pending for the next run, which does not judge its findings again. On success the last line on stdout is a JSON summary of the run, including `stale_feeds` (see [Configuration](#configuration)); the lines before it are JSON log events.
+Exit codes: `0` success, `1` failure, `2` a usage error. On a failure the message is on stderr. A scan that fails before its results are saved is marked as an error in the ledger. One whose results are saved but whose alerts could not be delivered stays complete: its alerts stay pending for the next run, which does not judge its findings again. On success the last line on stdout is a JSON summary of the run, including `stale_feeds` (see [Configuration](#configuration)) and `unscanned_purls` (see [SBOMs](#sboms)); the lines before it are JSON log events.
 
 ### Levels and routing
 
@@ -48,7 +48,7 @@ Exit codes: `0` success, `1` failure, `2` a usage error. On a failure the messag
 
 A digest too long for one Slack message (Slack cuts text past 40,000 characters) is split over several, numbered "part 1 of 3" and so on. If one of them fails, it and the later parts stay pending and the digest is retried on the next run. An entry lists at most ten subjects, new ones first, then "and N more".
 
-- The level the CVSS score suggests (9.0 and up: now, 7.0 and up: this week, else digest) is an input, not a floor. The LLM may choose a lower level, but it must give a reason; a lower verdict without one keeps the CVSS level. The reason is stored in the attestation and shown in the alert.
+- The level the CVSS score suggests (9.0 and up: now, 7.0 and up: this week, else digest) is an input, not a floor. The score is osv-scanner's; for an advisory that carries its CVSS vectors only per affected package, as Bitnami's do, it is the highest base score among those vectors. The LLM may choose a lower level, but it must give a reason; a lower verdict without one keeps the CVSS level. The reason is stored in the attestation and shown in the alert.
 - A finding in CISA KEV never goes below this week, whatever the LLM says.
 - A finding the LLM did not judge, because verification is off or the provider failed, is still alerted, marked **not judged**, at its CVSS level with the KEV floor. After three provider failures in a row the rest of the scan's findings are not judged rather than retried one by one.
 
@@ -61,6 +61,7 @@ The Kubernetes feed adds the official advisory's link to findings whose CVE it l
 CycloneDX JSON, as osv-scanner reads it (spec 1.4 to 1.7). The file name must end in `.cdx.json`: osv-scanner recognises the format by it.
 
 - `components[].purl` is what is matched; components without a purl are ignored. OS packages need their distro, as in `pkg:deb/debian/openssl@3.0.11-1~deb12u2?distro=debian-12` or `pkg:apk/alpine/busybox@1.36.1-r15`.
+- osv-scanner skips, without an error, purls it has no OSV ecosystem for, such as RPM packages (`pkg:rpm/...`, Red Hat UBI images included), `pkg:generic` and `pkg:oci`. A scan logs an `alida.sentinel.run/unscanned-purls` event per purl kind, with the count and the subjects, and its summary lists the counts under `unscanned_purls`, such as `{"rpm/redhat": 312}`.
 - `metadata.component.name` names the subject, such as a container image repository. It must stay the same across versions, because the diff keys on it: leave tags and digests out. Without it the file name, minus `.cdx.json`, is used.
 - `metadata.component.version` is the subject's current version, tag or digest. It is shown in alerts but not keyed on.
 - To cover Kubernetes itself, add a component `pkg:golang/k8s.io/kubernetes@v<version>`.

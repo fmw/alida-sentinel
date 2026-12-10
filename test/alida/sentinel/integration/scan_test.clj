@@ -118,7 +118,8 @@
     (support/write-json! (io/file sbom-dir "web.cdx.json")
                          (support/sbom "example/web" "1.0.0"
                                        [["pkg:pypi/requests@2.19.0" "requests" "2.19.0"]
-                                        ["pkg:pypi/jinja2@2.10" "jinja2" "2.10"]]
+                                        ["pkg:pypi/jinja2@2.10" "jinja2" "2.10"]
+                                        ["pkg:rpm/redhat/glibc@2.34-100.el9?arch=x86_64&distro=rhel-9.4" "glibc" "2.34-100.el9"]]
                                        [{:name "alida-sentinel:exposure" :value "internet-facing"}]))
     (support/write-json! (io/file sbom-dir "worker.cdx.json")
                          (support/sbom "example/worker" "3.1.0"
@@ -148,6 +149,7 @@
           (write-feeds! feeds-dir [old-record])
           (let [result (run/scan! (system (cfg llm-on) ds posts llm-calls "2026-12-09T07:00:00Z") args)]
             (is (:baseline result))
+            (is (= {"rpm/redhat" 1} (:unscanned_purls result)))
             (is (= 0 @llm-calls))
             (is (= 1 (count @posts)))
             (is (str/includes? (first @posts) "*Vulnerability baseline*: 1 known vulnerability across 2 subjects"))

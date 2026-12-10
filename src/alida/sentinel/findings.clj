@@ -3,7 +3,8 @@
    is one vulnerability in one package, across every subject that contains it,
    so a library shared by many images is judged and alerted once."
   (:require [alida.core.verdict :as verdict]
-            [clojure.string :as str]))
+            [clojure.string :as str])
+  (:import [us.springett.cvss Cvss MalformedVectorException]))
 
 (def scale
   "Urgency levels, least urgent first as core's verdict scales are ordered."
@@ -72,6 +73,26 @@
   (when-not (str/blank? s)
     (try (Double/parseDouble (str/trim s)) (catch NumberFormatException _ nil))))
 
+(defn- vector-score
+  "The base score of a CVSS v2, v3.x or v4.0 vector; nil when it does not parse."
+  [vector]
+  (when (string? vector)
+    (try
+      (some-> (Cvss/fromVector vector) .calculateScore .getBaseScore)
+      (catch MalformedVectorException _ nil))))
+
+(defn- affected-cvss
+  "The highest score among the records' per-package severities. osv-scanner's
+   max_severity reads only a record's top-level severity, and Bitnami puts its
+   vectors under affected[] alone."
+  [records]
+  (some->> records
+           (mapcat :affected)
+           (mapcat :severity)
+           (keep (comp vector-score :score))
+           seq
+           (apply max)))
+
 (defn- match-rows
   "Flatten osv-scanner's JSON into one row per vulnerability group, package and
    SBOM. `subject-by-path` maps an SBOM's canonical path to its subject."
@@ -86,7 +107,7 @@
      :aliases all-ids
      :ecosystem (:ecosystem package)
      :package (:name package)
-     :max_cvss (parse-score max_severity)
+     :max_cvss (or (parse-score max_severity) (affected-cvss records))
      :records records
      :location {:subject (:subject sbom (:path source))
                 :subject_version (:subject_version sbom)

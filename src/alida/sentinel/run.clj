@@ -247,10 +247,17 @@
                   :age_hours (Math/round ^double (stale-hours sys {:fetched_at fetched-at}))
                   :error error})))))
 
+(defn- warn-unscanned!
+  "osv-scanner skips these purls without a word, so the run says it instead."
+  [scope unscanned]
+  (doseq [[kind {:keys [purls subjects]}] unscanned]
+    (u/log ::unscanned-purls :scope scope :kind kind :purls purls :subjects (vec subjects))))
+
 (defn- summary
-  [{:keys [baseline] found :findings} stale]
+  [{:keys [baseline] found :findings} stale unscanned]
   {:baseline baseline
    :stale_feeds stale
+   :unscanned_purls (update-vals unscanned :purls)
    :findings (count found)
    :new (count (filter :new found))
    :judged (count (filter #(= "judged" (:judgement %)) found))
@@ -263,6 +270,7 @@
   (let [cfg (:alida/config sys)
         ds (:sentinel/ds sys)
         sboms (sbom/read-all sbom-paths)
+        unscanned (sbom/unscanned sboms)
         context (judge/read-context! prompt-path)
         policy (judge/policy context)]
     (ledger/reconcile-orphaned-runs! ds spec)
@@ -278,9 +286,10 @@
               run-summary
               (try
                 (ledger/update-run-status! ds spec run-id "running")
+                (warn-unscanned! scope unscanned)
                 (let [found (collect-findings! sys cfg ds run-id sboms)
                       result (judge-findings sys cfg ds run-id scope sboms policy found)
-                      run-summary (summary result (stale-feeds sys ds run-id))]
+                      run-summary (summary result (stale-feeds sys ds run-id) unscanned)]
                   (save-results! ds cfg policy run-id scope result run-summary)
                   (u/log ::scan-complete :run-id (str run-id) :scope scope :summary run-summary)
                   run-summary)

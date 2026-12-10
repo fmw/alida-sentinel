@@ -77,9 +77,9 @@
   [paths]
   (mapv #(parse % (slurp %)) (expand-paths paths)))
 
-;; osv-scanner loads one database per OSV ecosystem; these are the purl types
-;; whose ecosystem is certain. A type missing here is still scanned: the scan
-;; reports the database it lacked and the run fetches it then.
+;; osv-scanner loads one database per OSV ecosystem. These are the purl types
+;; it scans from a CycloneDX SBOM; it drops every other purl, rpm among them,
+;; as unscannable without failing, so `unscanned` reports what is left out.
 (def ^:private purl-type-ecosystems
   {"pypi" "PyPI"
    "npm" "npm"
@@ -92,7 +92,11 @@
    "hex" "Hex"
    "pub" "Pub"
    "hackage" "Hackage"
-   "cran" "CRAN"})
+   "cran" "CRAN"
+   "bitnami" "Bitnami"
+   "swift" "SwiftURL"
+   "conan" "ConanCenter"
+   "github" "GitHub Actions"})
 
 (def ^:private distro-ecosystems
   {["deb" "debian"] "Debian"
@@ -100,6 +104,8 @@
    ["apk" "alpine"] "Alpine"
    ["apk" "wolfi"] "Wolfi"
    ["apk" "chainguard"] "Chainguard"})
+
+(def ^:private os-purl-types #{"apk" "deb" "rpm"})
 
 (defn purl-ecosystem
   [purl]
@@ -111,3 +117,27 @@
 (defn ecosystems
   [sboms]
   (into (sorted-set) (keep purl-ecosystem) (mapcat :purls sboms)))
+
+(defn- purl-kind
+  "The purl type, with the distro for OS packages, whose ecosystem depends on it."
+  [purl]
+  (if-let [[_ purl-type namespace] (re-find #"^pkg:([^/]+)/(?:([^/@?#]+)/)?" purl)]
+    (let [purl-type (str/lower-case purl-type)]
+      (if (and namespace (os-purl-types purl-type))
+        (str purl-type "/" (str/lower-case namespace))
+        purl-type))
+    "not a purl"))
+
+(defn unscanned
+  "The purls no ecosystem covers, by kind: how many, and in which subjects."
+  [sboms]
+  (->> sboms
+       (mapcat (fn [{:keys [subject purls]}]
+                 (for [purl purls
+                       :when (nil? (purl-ecosystem purl))]
+                   [(purl-kind purl) subject])))
+       (group-by first)
+       (into (sorted-map)
+             (map (fn [[kind pairs]]
+                    [kind {:purls (count pairs)
+                           :subjects (into (sorted-set) (map second) pairs)}])))))

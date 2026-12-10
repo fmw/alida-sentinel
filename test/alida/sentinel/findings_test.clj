@@ -82,3 +82,45 @@
     (is (:kev finding))
     (is (= {:score 0.5 :percentile 0.9} (:epss finding)))
     (is (nil? (:kubernetes_advisory finding)))))
+
+(defn- bitnami-record
+  "A Bitnami OSV record as osv-scanner returns it, trimmed: its CVSS vector
+   sits only under affected[]."
+  [id aliases package fixed vector-type vector]
+  {:id id
+   :aliases aliases
+   :summary (str "Flaw in " package)
+   :database_specific {:severity "High"}
+   :affected [{:package {:ecosystem "Bitnami" :name package :purl (str "pkg:bitnami/" package)}
+               :ranges [{:type "SEMVER" :events [{:introduced "0"} {:fixed fixed}]}]
+               :severity [{:type vector-type :score vector}]}]})
+
+(defn- bitnami-result
+  [package version id aliases record]
+  {:source {:path "/sbom/gitlab.cdx.json" :type "sbom"}
+   :packages [{:package {:name package :version version :ecosystem "Bitnami"
+                         :purl (str "pkg:bitnami/" package "@" version)}
+               :groups [{:ids [id] :aliases (into [id] aliases) :max_severity ""}]
+               :vulnerabilities [record]}]})
+
+(deftest from-scan-scores-bitnami-vectors-under-affected
+  (let [v3 (bitnami-record "BIT-redis-2022-24834" ["CVE-2022-24834" "GHSA-p8x2-9v9q-c838"] "redis" "7.0.12"
+                           "CVSS_V3" "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H")
+        v4 (bitnami-record "BIT-gitlab-2025-25291" ["CVE-2025-25291" "GHSA-4vc4-m8qh-g8jm"] "gitlab" "17.9.2"
+                           "CVSS_V4" (str "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N"
+                                          "/E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X"
+                                          "/MSC:X/MSI:X/MSA:X/S:X/AU:X/R:X/V:X/RE:X/U:X"))
+        unparsable (assoc-in v3 [:affected 0 :severity 0 :score] "CVSS:3.1/AV:Q")
+        scan {:results [(bitnami-result "redis" "7.0.0" "BIT-redis-2022-24834" (:aliases v3) v3)
+                        (bitnami-result "gitlab" "17.8.0" "BIT-gitlab-2025-25291" (:aliases v4) v4)]}
+        subjects {"/sbom/gitlab.cdx.json" {:subject "bitnami/gitlab" :subject_version "17.8.0" :properties {}}}
+        by-id (into {} (map (juxt :id identity)) (findings/from-scan scan subjects))]
+    (is (= [8.8 "this-week"] ((juxt :max_cvss :cvss_level) (by-id "CVE-2022-24834"))))
+    (testing "a CVSS 4.0 vector is scored too"
+      (is (= [9.3 "now"] ((juxt :max_cvss :cvss_level) (by-id "CVE-2025-25291")))))
+    (testing "osv-scanner's own max_severity wins when it has one"
+      (let [scored (assoc-in scan [:results 0 :packages 0 :groups 0 :max_severity] "9.0")]
+        (is (= 9.0 (:max_cvss (first (findings/from-scan scored subjects)))))))
+    (testing "a vector that does not parse leaves the score empty"
+      (let [broken (assoc-in scan [:results 0 :packages 0 :vulnerabilities 0] unparsable)]
+        (is (nil? (:max_cvss (first (findings/from-scan broken subjects)))))))))
