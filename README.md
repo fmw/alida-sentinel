@@ -60,7 +60,7 @@ The Kubernetes feed adds the official advisory's link to findings whose CVE it l
 
 CycloneDX JSON, as osv-scanner reads it (spec 1.4 to 1.7). The file name must end in `.cdx.json`: osv-scanner recognises the format by it.
 
-- `components[].purl` is what is matched; components without a purl are ignored. OS packages need their distro, as in `pkg:deb/debian/openssl@3.0.11-1~deb12u2?distro=debian-12` or `pkg:apk/alpine/busybox@1.36.1-r15`.
+- `components[].purl` is what is matched, in nested `components` too; components without a purl are ignored. OS packages need their distro, as in `pkg:deb/debian/openssl@3.0.11-1~deb12u2?distro=debian-12` or `pkg:apk/alpine/busybox@1.36.1-r15`.
 - osv-scanner skips, without an error, purls it has no OSV ecosystem for, such as RPM packages (`pkg:rpm/...`, Red Hat UBI images included), `pkg:generic` and `pkg:oci`. A scan logs an `alida.sentinel.run/unscanned-purls` event per purl kind, with the count and the subjects, and its summary lists the counts under `unscanned_purls`, such as `{"rpm/redhat": 312}`.
 - `metadata.component.name` names the subject, such as a container image repository. It must stay the same across versions, because the diff keys on it: leave tags and digests out. Without it the file name, minus `.cdx.json`, is used.
 - `metadata.component.version` is the subject's current version, tag or digest. It is shown in alerts but not keyed on.

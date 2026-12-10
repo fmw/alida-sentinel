@@ -48,6 +48,13 @@
                   [name (str value)])))
         (:properties metadata)))
 
+(defn- component-purls
+  "Depth first, since osv-scanner also scans components nested in components."
+  [components]
+  (mapcat (fn [{:keys [purl components]}]
+            (cons purl (component-purls components)))
+          (filter map? components)))
+
 (defn parse
   "One SBOM file's subject and purls. The subject name must stay stable across
    versions, because the diff between runs keys on it; the file name is the
@@ -67,8 +74,7 @@
                   (subs file-name 0 (- (count file-name) (count file-suffix))))
      :subject_version (some-> (:version component) str not-empty)
      :properties (subject-properties (:metadata doc))
-     :purls (->> (:components doc)
-                 (keep :purl)
+     :purls (->> (component-purls (:components doc))
                  (filter string?)
                  distinct
                  vec)}))
@@ -112,7 +118,9 @@
   (when-let [[_ purl-type namespace] (re-find #"^pkg:([^/]+)/([^/@?#]+)" (or purl ""))]
     (let [purl-type (str/lower-case purl-type)]
       (or (purl-type-ecosystems purl-type)
-          (distro-ecosystems [purl-type (str/lower-case namespace)])))))
+          (distro-ecosystems [purl-type (str/lower-case namespace)])
+          ;; osv-scanner reads any other apk purl, even one without a namespace, as Alpine.
+          (when (= "apk" purl-type) "Alpine")))))
 
 (defn ecosystems
   [sboms]
