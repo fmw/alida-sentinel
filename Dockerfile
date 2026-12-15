@@ -1,4 +1,5 @@
-FROM clojure:temurin-26-tools-deps-trixie-slim@sha256:48d6c9f03413f4564cbc5ecdf7994b319524e6924df84bd657763356ec85a68e AS builder
+# AOT binds Java interop to the build JDK, so it builds on the Java the image runs.
+FROM --platform=$BUILDPLATFORM clojure:temurin-21-tools-deps-trixie-slim@sha256:409995bf08397d395576129ae99a1f464cfc6e3127c578d1206a00f21f1c9876 AS builder
 
 WORKDIR /workspace
 
@@ -9,7 +10,7 @@ COPY src ./src
 COPY resources ./resources
 RUN clojure -T:build uber
 
-FROM debian:trixie-slim@sha256:d7e12182ce18b85b93007c1dedf31f2d29e01ccf3182cc4017c709b6259bc132 AS osv-scanner
+FROM --platform=$BUILDPLATFORM debian:trixie-slim@sha256:d7e12182ce18b85b93007c1dedf31f2d29e01ccf3182cc4017c709b6259bc132 AS osv-scanner
 
 ARG TARGETARCH
 ARG OSV_SCANNER_VERSION=2.7.1
