@@ -1,0 +1,8 @@
+*
+
+!build.clj
+!deps.edn
+!resources/
+!resources/**
+!src/
+!src/**

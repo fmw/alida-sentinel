@@ -14,7 +14,7 @@ It is built on [Alida Core](https://github.com/fmw/alida-core): the LLM call, at
 
 ## Requirements
 
-- A JDK (21 is what it is tested on) and the Clojure CLI
+- A JDK (21 is what it is tested on) and the Clojure CLI, or the [container image](#container-image)
 - [osv-scanner](https://github.com/google/osv-scanner) v2 on `PATH`, or its path in the config
 - PostgreSQL 13 or later; the schema is migrated on every start
 - An LLM provider supported by Alida Core (OpenAI, Azure OpenAI or Vertex AI), optional
@@ -37,6 +37,19 @@ clojure -M:run migrate --config FILE
 `scan` runs one scan. Only one process works on a scope at a time; a second fails while the first runs. At the end of a scan the pending **now** alerts are posted, and the digest too when the daily digest time has passed and today's digest is not out yet. Scheduling `scan` regularly (hourly, say) is therefore enough. `digest` posts the pending digest entries at once, whatever the time. `migrate` only migrates the database.
 
 Exit codes: `0` success, `1` failure, `2` a usage error. On a failure the message is on stderr. A scan that fails before its results are saved is marked as an error in the ledger. One whose results are saved but whose alerts could not be delivered stays complete: its alerts stay pending for the next run, which does not judge its findings again. On success the last line on stdout is a JSON summary of the run, including `stale_feeds` (see [Configuration](#configuration)) and `unscanned_purls` (see [SBOMs](#sboms)); the lines before it are JSON log events.
+
+### Container image
+
+`ghcr.io/fmw/alida-sentinel` holds the CLI and osv-scanner on a Java 21 runtime, for `linux/amd64` and `linux/arm64`. Its entrypoint is the CLI, so the arguments are those above:
+
+```bash
+docker run --rm \
+  -v "$PWD/config.yaml:/config/config.yaml:ro" -v "$PWD/context.md:/config/context.md:ro" -v "$PWD/sboms:/sboms:ro" \
+  -v sentinel-feeds:/var/cache/alida-sentinel \
+  ghcr.io/fmw/alida-sentinel:main scan --config /config/config.yaml --prompt /config/context.md --sbom /sboms
+```
+
+It runs as uid 10001 and writes only to `/var/cache/alida-sentinel`, the `feeds.cache_dir` of the example config, and to `/tmp`, so a read-only root filesystem works with a volume on each. Images are tagged by branch, `sha-<commit>` and, from a `v*` git tag, by version; pin a digest for anything scheduled.
 
 ### Levels and routing
 
@@ -155,6 +168,7 @@ Verdicts are reused through Alida Core attestations: a finding that hashes the s
 bb test          # unit tests
 bb lint          # clj-kondo
 bb integration   # needs ALIDA_TEST_DATABASE_URL (and _USER, _PASSWORD) and osv-scanner on PATH
+clojure -T:build uber  # target/alida-sentinel.jar, the jar the container image runs
 bb demo          # the CLI end to end; needs SENTINEL_DATABASE_URL (and _USER, _PASSWORD) and osv-scanner
 ```
 
