@@ -226,9 +226,9 @@
         (store/enqueue-alert! ds {:scope "retry" :run-id run-id :kind "finding" :delivery "now"
                                                   :entry {:id "CVE-2099-0001" :package "requests"
                                                           :ecosystem "PyPI" :subjects []}})
-        (is (= {:sent 0 :failed 1} (run/deliver-now! (sys 500 posts) ds "retry")))
-        (is (= {:sent 1 :failed 0} (run/deliver-now! (sys 200 posts) ds "retry")))
-        (is (= {:sent 0 :failed 0} (run/deliver-now! (sys 200 posts) ds "retry")))
+        (is (= {:sent 0 :failed 1 :skipped 0} (run/deliver-now! (sys 500 posts) ds "retry")))
+        (is (= {:sent 1 :failed 0 :skipped 0} (run/deliver-now! (sys 200 posts) ds "retry")))
+        (is (= {:sent 0 :failed 0 :skipped 0} (run/deliver-now! (sys 200 posts) ds "retry")))
         (is (= 2 (count @posts)))
         (is (= [2 "sent"] ((juxt :attempts :status) (first (query ds "SELECT * FROM alida_sentinel_alerts")))))))))
 
@@ -256,8 +256,76 @@
           (let [result (run/scan! (sys "2026-12-09T08:30:00Z") args)]
             (is (= 0 (:new result)))
             (is (= 0 @llm-calls))
-            (is (= {:sent 1 :failed 0} (get-in result [:delivery :now])))
+            (is (= {:sent 1 :failed 0 :skipped 0} (get-in result [:delivery :now])))
             (is (str/includes? (last @posts) "CVE-2099-0001"))))))))
+
+(defn- failure
+  "The ex-data of what `f` throws, with its message."
+  [f]
+  (try
+    (f)
+    nil
+    (catch clojure.lang.ExceptionInfo e
+      (assoc (ex-data e) :message (ex-message e)))))
+
+(deftest ^:integration a-failed-slack-post-fails-the-scan-and-the-next-one-delivers
+  (with-temp-database
+    (fn [db-cfg ds]
+      (let [{:keys [feeds-dir cfg args]} (fixture db-cfg)
+            posts (atom [])
+            llm-calls (atom 0)
+            slack-status (atom 200)
+            sys (fn [instant]
+                  (update (system (cfg llm-cfg) ds posts llm-calls instant) :alida/http-request
+                          (fn [request]
+                            #(if (and (= slack-url (:url %)) (not= 200 @slack-status))
+                               {:status @slack-status :body ""}
+                               (request %)))))]
+        (write-feeds! feeds-dir [old-record])
+        (run/scan! (sys "2026-12-09T07:00:00Z") args)
+        (write-feeds! feeds-dir [old-record critical-record kev-record])
+
+        (testing "both the immediate post and the digest are tried, and the saved run stays complete"
+          (reset! slack-status 404)
+          (let [{:keys [type message run_id delivery]} (failure #(run/scan! (sys "2026-12-09T10:00:00Z") args))]
+            (is (= :alida.sentinel/delivery-failed type))
+            (is (str/includes? message "Slack posts failed: 2"))
+            (is (= [1 1] [(get-in delivery [:now :failed]) (get-in delivery [:digest :failed])]))
+            (is (= 2 @llm-calls))
+            (is (= "complete" (:lifecycle_status (first (query ds "SELECT lifecycle_status FROM alida_runs WHERE id = ?::uuid" run_id)))))
+            (is (= #{"pending"} (set (map :status (query ds "SELECT status FROM alida_sentinel_alerts WHERE run_id = ?::uuid" run_id)))))))
+
+        (testing "the next hour delivers both once, without judging the findings again"
+          (reset! slack-status 200)
+          (reset! posts [])
+          (let [result (run/scan! (sys "2026-12-09T11:00:00Z") args)]
+            (is (= 0 (:new result)))
+            (is (= 2 @llm-calls))
+            (is (= {:sent 1 :failed 0 :skipped 0} (get-in result [:delivery :now])))
+            (is (= {:entries 1 :posts 1 :delivered 1 :failed 0 :sent true} (get-in result [:delivery :digest])))
+            (is (= 2 (count @posts)))
+            (is (empty? (query ds "SELECT id FROM alida_sentinel_alerts WHERE status = 'pending'")))))))))
+
+(deftest ^:integration the-digest-command-fails-on-a-failed-post
+  (with-temp-database
+    (fn [db-cfg ds]
+      (let [sys (fn [notifications status]
+                  {:alida/config {:database db-cfg :notifications notifications}
+                   :sentinel/ds ds
+                   :sentinel/now (constantly (Instant/parse "2026-12-09T10:00:00Z"))
+                   :alida/http-request (constantly {:status status :body ""})})
+            webhook {:slack_webhook_url slack-url}
+            run-id (:id (ledger/create-run! ds run/spec {:scope "digest"}))]
+        (store/enqueue-alert! ds {:scope "digest" :run-id run-id :kind "finding" :delivery "digest"
+                                  :entry {:id "CVE-2099-0001" :package "requests" :ecosystem "PyPI"
+                                          :judgement "judged" :level "digest" :subjects []}})
+        (is (= :alida.sentinel/delivery-failed
+               (:type (failure #(run/digest! (sys webhook 500) {:scope "digest"})))))
+        (testing "without a webhook nothing is posted and nothing fails"
+          (is (= {:entries 1 :posts 1 :delivered 0 :failed 0 :sent false}
+                 (:digest (run/digest! (sys {} 200) {:scope "digest"})))))
+        (is (= {:entries 1 :posts 1 :delivered 1 :failed 0 :sent true}
+               (:digest (run/digest! (sys webhook 200) {:scope "digest"}))))))))
 
 (deftest ^:integration a-feed-failure-stops-the-run-before-the-scanner
   (with-temp-database
