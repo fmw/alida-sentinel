@@ -36,7 +36,7 @@ clojure -M:run migrate --config FILE
 
 `scan` runs one scan. Only one process works on a scope at a time; a second fails while the first runs. At the end of a scan the pending **now** alerts are posted, and the digest too when the daily digest time has passed and today's digest is not out yet. Scheduling `scan` regularly (hourly, say) is therefore enough. `digest` posts the pending digest entries at once, whatever the time. `migrate` only migrates the database.
 
-Exit codes: `0` success, `1` failure, `2` a usage error. On a failure the message is on stderr. A scan that fails before its results are saved is marked as an error in the ledger. One whose results are saved but whose alerts could not be delivered stays complete: its alerts stay pending for the next run, which does not judge its findings again. On success the last line on stdout is a JSON summary of the run, including `stale_feeds` (see [Configuration](#configuration)) and `unscanned_purls` (see [SBOMs](#sboms)); the lines before it are JSON log events.
+Exit codes: `0` success, `1` failure, `2` a usage error. On a failure the message is on stderr. A scan that fails before its results are saved is marked as an error in the ledger. When a Slack post fails, `scan` and `digest` exit 1, so whatever watches the exit code notices a broken webhook. The scan's results are saved by then and it stays complete: its alerts stay pending for the next run, which does not judge its findings again. On success the last line on stdout is a JSON summary of the run, including `stale_feeds` (see [Configuration](#configuration)) and `unscanned_purls` (see [SBOMs](#sboms)); the lines before it are JSON log events.
 
 ### Container image
 
@@ -135,7 +135,7 @@ The example uses `gpt-5.6-terra`, the balanced member of the GPT-5.6 family; `gp
 |---|---|---|
 | `database` | required | `jdbc_url`, `user` or `username`, `password`, `max_pool_size`. |
 | `verification` | absent: no LLM | Alida Core's verification section: provider, model, credentials, retries, attestations. `enabled: false` turns the LLM off while keeping the section. See the [Alida Core README](https://github.com/fmw/alida-core#configuration). |
-| `notifications.slack_webhook_url` | absent: nothing is posted | A Slack incoming webhook. Alerts stay pending while it is missing or failing, and go out on a later run. |
+| `notifications.slack_webhook_url` | absent: nothing is posted | A Slack incoming webhook. Alerts stay pending while it is missing or failing, and go out on a later run. Only a failing one makes the command exit 1. |
 | `notifications.label` | none | Prefixes every Slack message, as in `[label]`. |
 | `feeds.cache_dir` | required | Where the feeds are kept between runs. The OSV exports are large; keep this on persistent storage. Downloads are conditional, so an unchanged feed is not fetched again. |
 | `feeds.osv_base_url` | `https://osv-vulnerabilities.storage.googleapis.com` | The OSV export; `<base>/<ecosystem>/all.zip` is fetched. |

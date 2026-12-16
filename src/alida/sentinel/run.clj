@@ -158,9 +158,16 @@
   [sys]
   (get-in sys [:alida/config :notifications :label]))
 
+(defn- post-outcome
+  "Without a webhook nothing is posted, and that is not a failure."
+  [{:keys [sent skipped]}]
+  (cond sent :sent
+        skipped :skipped
+        :else :failed))
+
 (defn deliver-now!
-  "Post every pending immediate alert of `scope`; one that fails stays pending
-   for the next run."
+  "Post every pending immediate alert of `scope`; one that is not sent stays
+   pending for the next run."
   [sys ds scope]
   (reduce (fn [counts {:keys [id kind entry]}]
             (let [text (if (= "baseline" kind)
@@ -169,8 +176,8 @@
                   result (slack-notify/post-text! sys text)]
               (store/mark-alerts! ds [id] {:sent (:sent result)
                                            :error (or (:error result) (some-> (:reason result) name))})
-              (update counts (if (:sent result) :sent :failed) inc)))
-          {:sent 0 :failed 0}
+              (update counts (post-outcome result) inc)))
+          {:sent 0 :failed 0 :skipped 0}
           (store/pending-alerts ds scope "now")))
 
 (defn digest-slot
@@ -196,28 +203,41 @@
         chunks (slack/digest-chunks (label sys) pending :entry)]
     (if (empty? pending)
       (do (store/record-digest! ds scope (Timestamp/from slot) 0 false)
-          {:entries 0 :posts 0 :sent false})
-      (let [posted (reduce (fn [posted {:keys [text items]}]
-                             (let [result (slack-notify/post-text! sys text)]
-                               (store/mark-alerts! ds (mapv :id items)
-                                                   {:sent (:sent result)
-                                                    :error (or (:error result) (some-> (:reason result) name))})
-                               (if (:sent result)
-                                 (+ posted (count items))
-                                 (reduced posted))))
-                           0
-                           chunks)
+          {:entries 0 :posts 0 :delivered 0 :failed 0 :sent false})
+      (let [{:keys [posted failed]}
+            (reduce (fn [acc {:keys [text items]}]
+                      (let [result (slack-notify/post-text! sys text)]
+                        (store/mark-alerts! ds (mapv :id items)
+                                            {:sent (:sent result)
+                                             :error (or (:error result) (some-> (:reason result) name))})
+                        (case (post-outcome result)
+                          :sent (update acc :posted + (count items))
+                          :skipped (reduced acc)
+                          :failed (reduced (update acc :failed inc)))))
+                    {:posted 0 :failed 0}
+                    chunks)
             sent (= posted (count pending))]
         (when sent
           (store/record-digest! ds scope (Timestamp/from slot) posted true))
-        {:entries (count pending) :posts (count chunks) :delivered posted :sent sent}))))
+        {:entries (count pending) :posts (count chunks) :delivered posted :failed failed :sent sent}))))
+
+(defn- check-delivered
+  "`delivery`, unless a post failed: the process then exits non-zero, so a
+   broken webhook shows up in whatever watches the exit code."
+  [{:keys [now digest] :as delivery}]
+  (let [failed (+ (:failed now) (:failed digest 0))]
+    (when (pos? failed)
+      (throw (ex-info (str "Slack posts failed: " failed ". Their alerts stay pending for the next run.")
+                      {:type :alida.sentinel/delivery-failed :delivery delivery})))
+    delivery))
 
 (defn- deliver!
   [sys cfg ds scope]
   (let [slot (digest-slot cfg (clock/now sys))]
-    {:now (deliver-now! sys ds scope)
-     :digest (when (digest-due? ds scope slot)
-               (send-digest! sys ds scope slot))}))
+    (check-delivered
+     {:now (deliver-now! sys ds scope)
+      :digest (when (digest-due? ds scope slot)
+                (send-digest! sys ds scope slot))})))
 
 (defn- locked-error
   [scope e]
@@ -305,7 +325,7 @@
             (catch Exception e
               (throw (ex-info (str "Run " run-id " completed, but delivering its alerts failed: "
                                    (ex-message e))
-                              {:type :alida.sentinel/delivery-failed :run_id (str run-id)}
+                              (assoc (ex-data e) :type :alida.sentinel/delivery-failed :run_id (str run-id))
                               e)))))))))
 
 (defn digest!
@@ -314,5 +334,5 @@
   (let [ds (:sentinel/ds sys)]
     (with-scope!
       ds scope
-      #(hash-map :now (deliver-now! sys ds scope)
-                 :digest (send-digest! sys ds scope (clock/now sys))))))
+      #(check-delivered {:now (deliver-now! sys ds scope)
+                         :digest (send-digest! sys ds scope (clock/now sys))}))))

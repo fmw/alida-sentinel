@@ -1,9 +1,12 @@
 (ns alida.sentinel.main-test
-  (:require [alida.sentinel.main :as main]
+  (:require [alida.core.db :as db]
+            [alida.sentinel.config :as config]
+            [alida.sentinel.main :as main]
             [alida.sentinel.run :as run]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]])
-  (:import [java.time Instant]))
+  (:import [java.io Closeable]
+           [java.time Instant]))
 
 (deftest usage-errors-exit-with-two
   (doseq [[argv expected] [[[] "Unknown command: (none)"]
@@ -18,6 +21,19 @@
 
 (deftest help-exits-with-zero
   (is (= 0 (:exit-code (main/run ["--help"])))))
+
+(deftest a-scan-whose-alerts-were-not-delivered-exits-with-one
+  (with-redefs [config/load! (constantly {})
+                run/migrate! (constantly nil)
+                db/datasource (fn [& _] (reify Closeable (close [_])))]
+    (let [argv ["scan" "--config" "c.yaml" "--prompt" "p.md" "--sbom" "a.cdx.json"]]
+      (with-redefs [run/scan! (fn [& _] {:delivery {:now {:sent 1 :failed 0}}})]
+        (is (= 0 (:exit-code (main/run argv)))))
+      (with-redefs [run/scan! (fn [& _] (throw (ex-info "Slack posts failed: 1."
+                                                        {:type :alida.sentinel/delivery-failed})))]
+        (let [{:keys [exit-code message]} (main/run argv)]
+          (is (= 1 exit-code))
+          (is (str/starts-with? message "alida-sentinel scan failed: Slack posts failed: 1.")))))))
 
 (deftest digest-slot-is-the-latest-daily-time-passed
   (let [cfg {:digest {:time "09:00" :timezone "Europe/Paris"}}]
